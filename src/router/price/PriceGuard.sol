@@ -69,6 +69,7 @@ contract PriceGuard is IPriceGuard {
         p.refTwaps = new int24[](n);
         for (uint256 i; i < n; ++i) {
             address pair = o.priceRefs[i].pairToken;
+            if (o.priceRefs[i].token == address(0)) revert InvalidPriceRef();
             if (pair != p.token0 && pair != p.token1) revert InvalidPriceRef();
             p.refTokens[i] = o.priceRefs[i].token;
             p.refPairs[i] = pair;
@@ -125,7 +126,7 @@ contract PriceGuard is IPriceGuard {
             if (t == weth) hasWeth = true;
             if (!_in(set, len, t)) set[len++] = t;
         }
-        if (hasWeth) set[len++] = address(0);
+        if (hasWeth && !_in(set, len, address(0))) set[len++] = address(0);
         assembly {
             mstore(set, len)
         }

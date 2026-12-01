@@ -239,7 +239,7 @@ contract PriceGuardTest is OrderV6Builder {
         bytes memory pre = _snap(r, o);
         _setPos(ID, 0);
         _setPos(MINTED, (L0 * 97) / 100); // worth 3% less at the fair price
-        vm.expectRevert();
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
         _check(r, o, pre, MINTED);
         _setPos(MINTED, (L0 * 995) / 1000);
         _check(r, o, pre, MINTED);
@@ -253,7 +253,7 @@ contract PriceGuardTest is OrderV6Builder {
         _setPos(ID, 0);
         token0.mint(account, (a0 * 975) / 1000);
         token1.mint(account, (a1 * 975) / 1000);
-        vm.expectRevert(); // 2.5% short without the fee
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector); // 2.5% short without the fee
         _check(r, o, pre, 0);
         token0.mint(feeTaker, (a0 * 20) / 1000);
         token1.mint(feeTaker, (a1 * 20) / 1000);
@@ -274,7 +274,7 @@ contract PriceGuardTest is OrderV6Builder {
         (uint256 vin,) = guard.check(r, abi.encode(o), pre, 0, toks, amts);
         assertEq(vin, 100e18);
         _setPos(ID, uint128(L0 + (98e18 * 1e18) / unit));
-        vm.expectRevert();
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
         guard.check(r, abi.encode(o), pre, 0, toks, amts);
     }
 
@@ -308,7 +308,7 @@ contract PriceGuardTest is OrderV6Builder {
         // half of it is a loss
         vm.prank(account);
         ref.transfer(address(1), (want * 1e18) / unit / 2);
-        vm.expectRevert();
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
         _check(r, o, pre, 0);
     }
 
@@ -331,7 +331,7 @@ contract PriceGuardTest is OrderV6Builder {
         bytes memory pre = _snap(r, o);
         (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
         _setPos(ID, 0);
-        vm.expectRevert(); // nothing arrived yet
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector); // nothing arrived yet
         _check(r, o, pre, 0);
         token1.mint(account, (a1 * 995) / 1000);
         vm.deal(account, (a0 * 995) / 1000); // native, priced as weth (= token0)
@@ -365,5 +365,32 @@ contract PriceGuardTest is OrderV6Builder {
         (uint256 vin, uint256 vout) = _check(r, o, pre, 0);
         assertEq(vin, 0);
         assertEq(vout, 5);
+    }
+
+    function test_snapshot_nativePriceRef_reverts() public {
+        weth = address(token0);
+        (GuardRequest memory r, OrderV6 memory o) = _withRef(_req(), _exit(), address(0), address(token0), 0, 0);
+        vm.expectRevert(IPriceGuard.InvalidPriceRef.selector);
+        _snap(r, o);
+    }
+
+    function test_snapshot_valueSetHasNoDuplicates() public {
+        weth = address(token0);
+        MockToken ref = new MockToken("R", 18);
+        GuardRequest memory r2 = _req();
+        OrderV6 memory o2 = _withPriceRef(_exit(), address(ref), nfpm, address(token0), 3000, 60);
+        o2 = _withPriceRef(o2, weth, nfpm, address(token1), 3000, 60);
+        r2.refAdapters = new address[](2);
+        r2.refAdapters[0] = address(adapter);
+        r2.refAdapters[1] = address(adapter);
+        r2.refPools = new address[](2);
+        r2.refPools[0] = refPool;
+        r2.refPools[1] = address(0xA003);
+        PriceGuard.Pre memory p = abi.decode(_snap(r2, o2), (PriceGuard.Pre));
+        for (uint256 i; i < p.tokens.length; ++i) {
+            for (uint256 j = i + 1; j < p.tokens.length; ++j) {
+                assertTrue(p.tokens[i] != p.tokens[j]);
+            }
+        }
     }
 }
