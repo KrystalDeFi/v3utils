@@ -91,6 +91,8 @@ interface IRouterErrors {
     // ---- price enforcement
     /// @dev The pool cannot serve a 60 s TWAP (history too short, no oracle plugin, or no pool).
     error TwapUnavailable(address pool);
+    /// @dev A token amount above `type(uint128).max`, which a TWAP quote cannot take.
+    error AmountTooLarge();
 
     // ---- farms
     /// @dev No pool for the key, or the pool's gauge is not one of the farm's gauge factory for this NFPM.
