@@ -50,6 +50,7 @@ contract CoreMint is ICoreMint, CoreBase {
         address adapter = _adapter(nfpm);
         address account = msg.sender;
         address reward = params.key.token0;
+        _bump(adapter, nfpm, params.key);
         if (params.stake) reward = _rewardOf(_checkStakeable(nfpm, params.key), reward);
 
         Ledger memory l =
@@ -86,6 +87,7 @@ contract CoreMint is ICoreMint, CoreBase {
         address nfpm = params.nfpm;
         address account = _account(nfpm, params.tokenId);
         PoolKey memory key = _positionKey(nfpm, params.tokenId);
+        _bump(_adapter(nfpm), nfpm, key);
         address farm = _stakedIn(nfpm, params.tokenId, account);
         bool inPlace = farm != address(0) && _farmFlag(farm, abi.encodeCall(IFarm.canIncreaseStaked, ()));
         if (farm != address(0) && !inPlace && !_farmFlag(farm, abi.encodeCall(IFarm.canUnstake, ()))) {

@@ -205,6 +205,8 @@ contract CoreModify is ICoreModify, CoreBase {
         pos = abi.decode(_delegate(t.adapter, abi.encodeCall(IAdapter.position, (nfpm, tokenId))), (Position));
         t.token0 = pos.key.token0;
         t.token1 = pos.key.token1;
+        // a user action grows the pool's oracle history; an automated run does it in `AutomationPrice` instead
+        if (RouterStorage.layout().automationAccount == address(0)) _bump(t.adapter, nfpm, pos.key);
     }
 
     /// @dev Steps 1 of decrease and adjust: locates the position (`NotPositionHolder()` / `FarmUnsupported()` before

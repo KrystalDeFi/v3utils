@@ -5,10 +5,11 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "v3-core/libraries/FullMath.sol";
-import {FeeType, InputTokenParams, SwapParams} from "../RouterTypes.sol";
+import {FeeType, InputTokenParams, PoolKey, SwapParams} from "../RouterTypes.sol";
 import {RouterStorage} from "../RouterStorage.sol";
 import {IRouterErrors} from "../IRouterErrors.sol";
 import {IFarm} from "../interfaces/IFarm.sol";
+import {IAdapter} from "../interfaces/IAdapter.sol";
 import {NativeCurrency} from "./NativeCurrency.sol";
 
 /// @notice Shared building blocks of every core module: the per-call balance ledger, input pulling, fees, the swap
@@ -362,6 +363,13 @@ abstract contract CoreBase is IRouterErrors {
                 revert(add(ret, 32), mload(ret))
             }
         }
+    }
+
+    /// @dev Best-effort growth of the pool's oracle history on a user path: `ensureObservations` through the adapter,
+    /// its `ready` result and any failure (no pool, no oracle plugin) ignored, so a user action is never blocked by it.
+    function _bump(address adapter, address nfpm, PoolKey memory key) internal {
+        (bool ok,) = adapter.delegatecall(abi.encodeCall(IAdapter.ensureObservations, (nfpm, key)));
+        ok; // ignored on purpose
     }
 
     // ---------------------------------------------------------------- custody
