@@ -5,6 +5,7 @@ import {INonfungiblePositionManager as INfpm} from "../../Nfpm.sol";
 import {PoolKey, Position} from "../RouterTypes.sol";
 import {AdapterBase} from "./AdapterBase.sol";
 import {PoolStateLib} from "./PoolStateLib.sol";
+import {UniOracleLib} from "../price/UniOracleLib.sol";
 
 interface IIntegralNfpm {
     function factory() external view returns (address);
@@ -42,6 +43,8 @@ interface IIntegralPool {
 /// pool, otherwise a custom-pool deployer), and `positions()` slot 5 is that deployer. `PoolKey.fee` is 0 (dynamic).
 /// See `AdapterBase`.
 contract AlgebraIntegralAdapter is AdapterBase {
+    bytes4 private constant GET_TIMEPOINTS = bytes4(keccak256("getTimepoints(uint32[])"));
+
     function _position(address nfpm, uint256 tokenId) internal view override returns (Position memory p) {
         (,, address token0, address token1, address deployer, int24 tickLower, int24 tickUpper, uint128 liquidity,,,,) =
             IIntegralNfpm(nfpm).positions(tokenId);
@@ -59,7 +62,39 @@ contract AlgebraIntegralAdapter is AdapterBase {
     }
 
     function pool(address nfpm, PoolKey calldata key) external payable onlyDelegateCall returns (address) {
+        return _pool(nfpm, key);
+    }
+
+    function _pool(address nfpm, PoolKey memory key) internal view returns (address) {
         return _pool(nfpm, key.token0, key.token1, key.deployer);
+    }
+
+    /// @dev Integral pools keep their oracle in a plugin (`plugin()`), which grows its own timepoints. `ready` is
+    /// whether that plugin serves the window now; a pool with no plugin is never ready.
+    function ensureObservations(address nfpm, PoolKey calldata key)
+        external
+        payable
+        onlyDelegateCall
+        returns (address pool_, bool ready)
+    {
+        pool_ = _pool(nfpm, key);
+        if (pool_ == address(0)) revert TwapUnavailable(address(0));
+        address plugin_ = _plugin(pool_);
+        if (plugin_ != address(0)) (ready,) = UniOracleLib.twapOf(plugin_, GET_TIMEPOINTS);
+    }
+
+    function poolTicks(address pool_) external view returns (int24 spot, int24 twap) {
+        (, spot,) = PoolStateLib.read(pool_, bytes4(keccak256("globalState()")));
+        address plugin_ = _plugin(pool_);
+        bool ok;
+        if (plugin_ != address(0)) (ok, twap) = UniOracleLib.twapOf(plugin_, GET_TIMEPOINTS);
+        if (!ok) revert TwapUnavailable(pool_);
+    }
+
+    function _plugin(address pool_) private view returns (address) {
+        (bool ok, bytes memory ret) = pool_.staticcall(abi.encodeWithSignature("plugin()"));
+        if (!ok || ret.length < 32) return address(0);
+        return abi.decode(ret, (address));
     }
 
     function _pool(address nfpm, address token0, address token1, address deployer) private view returns (address) {
@@ -75,7 +110,7 @@ contract AlgebraIntegralAdapter is AdapterBase {
         onlyDelegateCall
         returns (uint160 sqrtPriceX96, int24 tick, int24 tickSpacing)
     {
-        return PoolStateLib.read(_pool(nfpm, key.token0, key.token1, key.deployer), bytes4(keccak256("globalState()")));
+        return PoolStateLib.read(_pool(nfpm, key), bytes4(keccak256("globalState()")));
     }
 
     function mint(

@@ -6,6 +6,7 @@ import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {TickMath} from "v3-core/libraries/TickMath.sol";
 import {CoreBase} from "../../../src/router/base/CoreBase.sol";
+import {IRouterErrors} from "../../../src/router/IRouterErrors.sol";
 import {IAdapter} from "../../../src/router/interfaces/IAdapter.sol";
 import {PoolKey, Position} from "../../../src/router/RouterTypes.sol";
 import {RouterTestBase} from "../RouterTestBase.sol";
@@ -65,6 +66,36 @@ contract AdapterHarness is CoreBase {
     function pool(address nfpm, PoolKey calldata key) external onlyDelegateCall returns (address) {
         return abi.decode(_delegate(_adapter(nfpm), abi.encodeCall(IAdapter.pool, (nfpm, key))), (address));
     }
+
+    function ensureObservations(address nfpm, PoolKey calldata key) external onlyDelegateCall returns (address, bool) {
+        return abi.decode(
+            _delegate(_adapter(nfpm), abi.encodeCall(IAdapter.ensureObservations, (nfpm, key))), (address, bool)
+        );
+    }
+}
+
+/// @dev Swaps on a v3-style pool, paying from its own balance in the callback (Uni and Slipstream share the ABI).
+contract PoolSwapper {
+    function swap(address pool, bool zeroForOne, int256 amountIn) external {
+        uint160 limit = zeroForOne ? 4295128740 : 1461446703485210103287273052203988822378723970341;
+        (bool ok,) = pool.call(
+            abi.encodeWithSignature("swap(address,bool,int256,uint160,bytes)", address(this), zeroForOne, amountIn, limit, abi.encode(pool))
+        );
+        require(ok, "swap");
+    }
+
+    function uniswapV3SwapCallback(int256 d0, int256 d1, bytes calldata data) external {
+        address pool = abi.decode(data, (address));
+        require(msg.sender == pool, "pool");
+        (bool ok0,) = IPoolTokens(pool).token0().call(abi.encodeCall(IERC20.transfer, (pool, d0 > 0 ? uint256(d0) : 0)));
+        (bool ok1,) = IPoolTokens(pool).token1().call(abi.encodeCall(IERC20.transfer, (pool, d1 > 0 ? uint256(d1) : 0)));
+        require(ok0 && ok1, "pay");
+    }
+}
+
+interface IPoolTokens {
+    function token0() external view returns (address);
+    function token1() external view returns (address);
 }
 
 /// @notice Conformance suite every protocol adapter inherits: mint -> increase -> decrease -> collect -> position ->
@@ -94,14 +125,15 @@ abstract contract AdapterConformance is RouterTestBase {
         _deployRouter(makeAddr("rtWeth"));
         harness = new AdapterHarness();
         _register(f.nfpm, f.adapter, address(0));
-        bytes4[7] memory sels = [
+        bytes4[8] memory sels = [
             AdapterHarness.mint.selector,
             AdapterHarness.increase.selector,
             AdapterHarness.decrease.selector,
             AdapterHarness.collect.selector,
             AdapterHarness.position.selector,
             AdapterHarness.pool.selector,
-            AdapterHarness.poolState.selector
+            AdapterHarness.poolState.selector,
+            AdapterHarness.ensureObservations.selector
         ];
         for (uint256 i; i < sels.length; i++) {
             _registerModule(sels[i], address(harness));
@@ -229,5 +261,71 @@ abstract contract AdapterConformance is RouterTestBase {
         _exec(abi.encodeCall(AdapterHarness.increase, (f.nfpm, tokenId, f.amount0, f.amount1)));
         assertEq(IERC20(f.key.token0).allowance(address(router), f.nfpm), 0, "allowance0 after increase");
         assertEq(IERC20(f.key.token1).allowance(address(router), f.nfpm), 0, "allowance1 after increase");
+    }
+
+    // ---- oracle surface
+
+    function _slot0Tick(address pool_) internal view returns (int24) {
+        (bool ok, bytes memory ret) = pool_.staticcall(abi.encodeWithSignature("slot0()"));
+        if (!ok) (ok, ret) = pool_.staticcall(abi.encodeWithSignature("globalState()"));
+        require(ok, "no state");
+        (, int24 t) = abi.decode(ret, (uint160, int24));
+        return t;
+    }
+
+    function test_conformance_poolTicks() public view virtual {
+        (int24 spot, int24 twap) = IAdapter(f.adapter).poolTicks(f.expectedPool);
+        assertEq(spot, _slot0Tick(f.expectedPool), "spot is the pool tick");
+        int256 d = int256(spot) - int256(twap);
+        assertLt(d < 0 ? -d : d, 2000, "spot near twap");
+    }
+
+    function test_conformance_positionView_matchesPosition() public {
+        (uint256 tokenId,,,) = abi.decode(
+            _exec(abi.encodeCall(AdapterHarness.mint, (f.nfpm, f.key, f.tickLower, f.tickUpper, f.amount0, f.amount1))),
+            (uint256, uint128, uint256, uint256)
+        );
+        Position memory viaDelegate = _position(tokenId);
+        Position memory viaView = IAdapter(f.adapter).positionView(f.nfpm, tokenId);
+        assertEq(keccak256(abi.encode(viaView)), keccak256(abi.encode(viaDelegate)), "positionView == position");
+        assertGt(viaView.liquidity, 0);
+    }
+
+    /// @dev Warm-up on a freshly created pool: `ensureObservations` raises cardinalityNext to the target and reports
+    /// not ready; after two swaps 61 s apart the TWAP is served. `owner` enables the new fee tier / tick spacing.
+    function _freshPoolWarmsThenReady(PoolKey memory key, address pool_, uint16 target) internal {
+        // fund and mint in the fresh pool through the harness
+        _exec(abi.encodeCall(AdapterHarness.mint, (f.nfpm, key, f.tickLower, f.tickUpper, f.amount0, f.amount1)));
+        (address p, bool ready) =
+            abi.decode(_exec(abi.encodeCall(AdapterHarness.ensureObservations, (f.nfpm, key))), (address, bool));
+        assertEq(p, pool_, "resolved pool");
+        assertFalse(ready, "fresh pool is not ready");
+        (, bytes memory ret) = pool_.staticcall(abi.encodeWithSignature("slot0()"));
+        (,,,, uint16 next) = abi.decode(ret, (uint160, int24, uint16, uint16, uint16));
+        assertEq(next, target, "cardinalityNext == target");
+        vm.expectRevert(abi.encodeWithSelector(IRouterErrors.TwapUnavailable.selector, pool_));
+        IAdapter(f.adapter).poolTicks(pool_);
+
+        PoolSwapper sw = new PoolSwapper();
+        deal(key.token0, address(sw), 1e18);
+        deal(key.token1, address(sw), 1e9);
+        vm.warp(block.timestamp + 1);
+        sw.swap(pool_, true, 1e12);
+        vm.warp(block.timestamp + 61);
+        sw.swap(pool_, false, 1e3);
+        (int24 spot, int24 twap) = IAdapter(f.adapter).poolTicks(pool_);
+        assertEq(spot, _slot0Tick(pool_));
+        assertLt(spot > twap ? spot - twap : twap - spot, 2000);
+        (, bool ready2) =
+            abi.decode(_exec(abi.encodeCall(AdapterHarness.ensureObservations, (f.nfpm, key))), (address, bool));
+        assertTrue(ready2, "ready after warm-up");
+    }
+
+    function test_conformance_ensureObservations_unknownPool_reverts() public {
+        PoolKey memory k = f.key;
+        k.token0 = address(0xdead01);
+        k.token1 = address(0xdead02);
+        vm.expectRevert(abi.encodeWithSelector(IRouterErrors.TwapUnavailable.selector, address(0)));
+        _exec(abi.encodeCall(AdapterHarness.ensureObservations, (f.nfpm, k)));
     }
 }

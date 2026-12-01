@@ -49,4 +49,15 @@ interface IAdapter {
 
     /// @notice Collects everything owed to the position (principal and fees) to the router.
     function collect(address nfpm, uint256 tokenId) external payable returns (uint256 amount0, uint256 amount1);
+
+    /// @notice Makes the pool `key` resolves to keep enough oracle history for a 60 s TWAP; call by DELEGATECALL.
+    /// `ready` is whether the TWAP is served now. Reverts `TwapUnavailable(address(0))` when the pool does not exist.
+    function ensureObservations(address nfpm, PoolKey calldata key) external payable returns (address pool, bool ready);
+
+    /// @notice The pool's current tick and its 60 s arithmetic-mean tick (rounded toward -infinity). A plain view, no
+    /// delegatecall: a stateless guard calls it directly. Reverts `TwapUnavailable(pool)` when history is short.
+    function poolTicks(address pool) external view returns (int24 spot, int24 twap);
+
+    /// @notice `position` as a plain view, for a stateless guard.
+    function positionView(address nfpm, uint256 tokenId) external view returns (Position memory);
 }

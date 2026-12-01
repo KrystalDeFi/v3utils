@@ -127,10 +127,10 @@ contract SelectorsTest is Test {
         _assertSize("V3UtilsRouter", address(new V3UtilsRouter()).code.length);
         _assertSize("CoreMint", address(new CoreMint()).code.length);
         _assertSize("CoreModify", address(new CoreModify()).code.length);
-        _assertSize("UniV3Adapter", address(new UniV3Adapter()).code.length);
+        _assertSize("UniV3Adapter", address(new UniV3Adapter(40)).code.length);
         _assertSize("AlgebraV1Adapter", address(new AlgebraV1Adapter()).code.length);
-        _assertSize("AerodromeAdapter", address(new AerodromeAdapter()).code.length);
-        _assertSize("RamsesV3Adapter", address(new RamsesV3Adapter()).code.length);
+        _assertSize("AerodromeAdapter", address(new AerodromeAdapter(40)).code.length);
+        _assertSize("RamsesV3Adapter", address(new RamsesV3Adapter(40)).code.length);
         _assertSize("AlgebraIntegralAdapter", address(new AlgebraIntegralAdapter()).code.length);
         _assertSize("AeroGaugeFarm", address(new AeroGaugeFarm(address(0x1), address(0x2), true)).code.length);
     }

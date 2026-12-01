@@ -6,6 +6,45 @@ import {IRouterErrors} from "../../../src/router/IRouterErrors.sol";
 import {PoolKey} from "../../../src/router/RouterTypes.sol";
 import {AdapterConformance, AdapterHarness} from "./AdapterConformance.sol";
 
+/// @dev An Algebra Integral pool with a plugin that serves (or refuses) `getTimepoints([60, 0])`.
+contract MockIntegralPlugin {
+    int56 public c0;
+    int56 public c1;
+    bool public served;
+
+    function set(bool served_, int56 c0_, int56 c1_) external {
+        served = served_;
+        c0 = c0_;
+        c1 = c1_;
+    }
+
+    function getTimepoints(uint32[] calldata) external view returns (int56[] memory t, uint88[] memory v) {
+        require(served, "no history");
+        t = new int56[](2);
+        v = new uint88[](2);
+        t[0] = c0;
+        t[1] = c1;
+    }
+}
+
+contract MockIntegralPool {
+    address public plugin;
+    int24 public tick;
+
+    constructor(address plugin_, int24 tick_) {
+        plugin = plugin_;
+        tick = tick_;
+    }
+
+    function globalState() external view returns (uint160, int24, uint16, uint8, uint16, bool) {
+        return (1 << 96, tick, 100, 0, 0, true);
+    }
+
+    function tickSpacing() external pure returns (int24) {
+        return 1;
+    }
+}
+
 interface IIntegralFactoryLike {
     function factory() external view returns (address);
 
@@ -56,5 +95,33 @@ contract AlgebraIntegralAdapterTest is AdapterConformance {
     function test_directCall_reverts() public {
         vm.expectRevert(IRouterErrors.NotDelegateCall.selector);
         AlgebraIntegralAdapter(f.adapter).collect(f.nfpm, 1);
+    }
+
+    /// @dev The fixture pool's plugin is not an oracle (no `getTimepoints`), so it has no TWAP: fail closed.
+    function test_conformance_poolTicks() public view override {
+        try AlgebraIntegralAdapter(f.adapter).poolTicks(f.expectedPool) returns (int24, int24) {
+            revert("expected TwapUnavailable");
+        } catch (bytes memory err) {
+            assertEq(bytes4(err), IRouterErrors.TwapUnavailable.selector);
+        }
+    }
+
+    function test_ensureObservations_noOraclePlugin_notReady() public {
+        (address p, bool ready) =
+            abi.decode(_exec(abi.encodeCall(AdapterHarness.ensureObservations, (f.nfpm, f.key))), (address, bool));
+        assertEq(p, f.expectedPool);
+        assertFalse(ready);
+    }
+
+    function test_poolTicks_oraclePlugin_serves() public {
+        MockIntegralPlugin plugin = new MockIntegralPlugin();
+        MockIntegralPool mp = new MockIntegralPool(address(plugin), 123);
+        plugin.set(true, 1000, 550); // -450 / 60 = -7.5 -> -8
+        (int24 spot, int24 twap) = AlgebraIntegralAdapter(f.adapter).poolTicks(address(mp));
+        assertEq(spot, 123);
+        assertEq(twap, -8);
+        plugin.set(false, 0, 0);
+        vm.expectRevert(abi.encodeWithSelector(IRouterErrors.TwapUnavailable.selector, address(mp)));
+        AlgebraIntegralAdapter(f.adapter).poolTicks(address(mp));
     }
 }

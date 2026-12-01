@@ -110,7 +110,7 @@ abstract contract AeroFarmBase is RouterTestBase {
         if (onOp) _forkOp();
         else _forkBase();
         _deployRouter(WETH);
-        adapter = address(new AerodromeAdapter());
+        adapter = address(new AerodromeAdapter(40));
         farm = new AeroGaugeFarm(GAUGE_FACTORY, onOp ? XAERO : AERO, !onOp);
         _register(NFPM, adapter, address(farm));
         coreMint = new CoreMint();

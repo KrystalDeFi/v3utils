@@ -137,10 +137,12 @@ contract V3UtilsRouterScript is Script {
     }
 
     function _deployAdapter(uint256 k) internal returns (address) {
-        if (k == 0) return address(new UniV3Adapter());
+        // placeholder until the per-chain observation-target table lands (a later task)
+        uint16 target = uint16(vm.envOr("OBSERVATION_TARGET", uint256(40)));
+        if (k == 0) return address(new UniV3Adapter(target));
         if (k == 1) return address(new AlgebraV1Adapter());
-        if (k == KIND_AERODROME) return address(new AerodromeAdapter());
-        if (k == 3) return address(new RamsesV3Adapter());
+        if (k == KIND_AERODROME) return address(new AerodromeAdapter(target));
+        if (k == 3) return address(new RamsesV3Adapter(target));
         return address(new AlgebraIntegralAdapter());
     }
 

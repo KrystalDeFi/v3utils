@@ -88,6 +88,10 @@ interface IRouterErrors {
     /// @dev A compound of a staked position whose farm cannot compound its rewards (e.g. xAERO off Base).
     error CompoundDisabled();
 
+    // ---- price enforcement
+    /// @dev The pool cannot serve a 60 s TWAP (history too short, no oracle plugin, or no pool).
+    error TwapUnavailable(address pool);
+
     // ---- farms
     /// @dev No pool for the key, or the pool's gauge is not one of the farm's gauge factory for this NFPM.
     error InvalidGauge();

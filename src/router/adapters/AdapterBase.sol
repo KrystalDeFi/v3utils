@@ -36,6 +36,10 @@ abstract contract AdapterBase is IAdapter, IRouterErrors {
         return _position(nfpm, tokenId);
     }
 
+    function positionView(address nfpm, uint256 tokenId) external view returns (Position memory) {
+        return _position(nfpm, tokenId);
+    }
+
     function increase(address nfpm, uint256 tokenId, uint256 amount0, uint256 amount1, uint256 deadline)
         external
         payable
