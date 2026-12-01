@@ -1,0 +1,278 @@
+# V3UtilsRouter: on-chain order validation (order v6, position lineage, OrderValidator)
+
+Status: approved 2026-11-25; §3's price non-goal and §6.5's "not checked: slippage, timeBuffer" are superseded by
+`2026-11-30-router-price-enforcement-design.md` (TWAP-priced whole-action value check, revised 2026-12-01). Branch `feat/v3-router` (PR #65, draft). Extends
+`2026-11-18-v3utils-router-design.md` (the router spec); section refs like "router §6.2" point there.
+
+## 1. Intent
+
+Today `executeAutomation` checks four things about an order: chain, NFPM, signer, not cancelled
+(`_validateOrder`). Together with the holder check, **any order an account signed authorizes any action, with any
+params, on any of its positions on that NFPM.** The backend (lp-auto-txn) is the only thing tying an order to a
+position, an action and the signed config.
+
+The 2026-11-21 incident showed what that costs: injected tx objects got signed by our operator. The user wants the
+backend's checks brought on-chain, so that an operator that runs whatever it is handed can still only do **what the
+user signed, on the position they signed it for (or its recurring descendants)**.
+
+Two user ideas drive the design:
+
+1. **Lineage registry.** The router records, for every position minted by an automated rebalance, which chain of
+   positions it descends from. An order signed on any ancestor (or the position itself) validates; when the user
+   re-signs on a newer position, the chain of authority restarts there.
+2. **Validate the tx params against the signed order** as far as possible, so the calldata cannot instruct something
+   different from what was signed.
+
+## 2. Goals
+
+- An order authorizes only: its own `tokenId` and that position's automated-rebalance descendants, held by the same
+  account; and only the action its order type maps to.
+- The action's params are checked against the signed config wherever that needs no price trust (§6.5).
+- A newer order supersedes an older one of the same type on the same chain, gaslessly, from its first execution.
+- Signed expiry. Signed nonce with an on-chain bulk invalidation (`invalidateNonces`), for future FE/BE use.
+- One-shot orders (non-recurring rebalance, exit, range order) run once.
+- The router keeps the authorization checks fixed; the parameter checks live in a swappable (until `lock()`)
+  `OrderValidator`, so a mistake there is fixed without re-approvals or re-signing.
+
+## 3. Non-goals
+
+- **Price verification.** User decision (2026-11-25): prices are trusted to the operator. No oracle, TWAP or
+  pool-price reference for swaps. Signed `swapSlippageX64` / `liquiditySlippageX64` are **not** enforced on-chain.
+  Consequence, stated once: a forged AUTO_EXIT with `amountOutMin = 1` still drains a user who has a live exit order.
+  The Kafka HMAC signing (krystal-services #9266) closes the injection path; the contract does not.
+- **Trigger conditions.** User decision (2026-11-25): no trigger condition is checked on-chain, the range order's
+  included. The backend evaluates them on candle highs/lows/closes with a `timeBuffer` history and never re-checks at
+  broadcast (up to ~2 min later per attempt), so a spot re-check would revert on any retrace. A forged trigger can
+  only rebalance or exit early, under params the user signed.
+- Backend and frontend work for v6 (typed data, `version/v6` sig helper, lineage events consumer). Listed in §8 as
+  follow-ups; not built here.
+- Lineage for manual (user `execute`) rebalances. As today in lp-auto-txn (only automation `ChangeRange` /
+  `AdjustRange` events carry orders), a manual rebalance mints a position with no lineage; the user signs again.
+
+## 4. Anti-goals
+
+- A check that reverts legitimate automation in normal market movement (e.g. requiring the trigger price still hold
+  at broadcast). A validator that bricks recurring rebalances is worse than none.
+- Superseding across order types: re-signing a rebalance order must not kill the compound order on the same chain.
+- Any validator power to move funds: it is called by `staticcall` only.
+
+## 5. Approaches (decided: B)
+
+- **A. Everything in the router.** One fixed contract, simplest audit. Rejected: the router has 6.2 KB of margin
+  (18.4 of 24.6 KB) and any check fix means a new router, new approvals, new signatures.
+- **B. Router does authorization, a pluggable `OrderValidator` does params.** *User's pick.* The router keeps the
+  fixed checks (signature, cancel, nonce, expiry, holder, lineage, supersede, one-shot) and writes lineage; it
+  `staticcall`s the validator registered for the router with `(action, actionData, order, position view)`. The
+  validator is frozen by `lock()` like the modules. Before lock ADMIN can swap in a weaker validator — the same power
+  ADMIN already has over modules.
+- **C. Each flow module validates its own params.** Rejected: order parsing spreads over CoreMint/CoreModify (~15 KB
+  each), and every future flow has to remember to validate; forgetting is a silent hole.
+
+Order struct: **new v6** (user's pick) over keeping `StructHash.Order` — users re-sign for the router's domain anyway,
+and v6 adds a signed expiry and nonce and replaces strings with enums.
+
+Re-sign: **both** supersede-on-first-use and a nonce (user's pick). The nonce is in the contract now; FE/BE may sign
+nonce 0 until they integrate `invalidateNonces`.
+
+## 6. Design
+
+### 6.1 Order v6
+
+EIP-712 domain: name `V3UtilsRouter`, version `1` (unchanged — no orders exist under it yet). New struct, hashed in the
+router (a `StructHashV6` library compiled in, replacing `StructHash.Order` there; V3Automation keeps `StructHash`).
+
+```
+OrderV6 {
+  uint64  chainId;
+  address nfpm;
+  uint256 tokenId;        // position the user signed on
+  uint8   orderType;      // OrderType enum
+  OrderConfigV6 config;
+  uint64  signatureTime;  // set by the backend at sign time (unix s), as today
+  uint64  expiration;     // unix s; 0 = never
+  uint256 nonce;          // valid iff nonce >= minNonce[account]
+}
+enum OrderType { REBALANCE, RANGE_ORDER, AUTO_COMPOUND, AUTO_HARVEST, AUTO_EXIT }
+```
+
+`OrderConfigV6` carries the same content as today's `OrderConfig` (all five sub-configs, so the backend can keep
+verifying a row's config from the signature, per #9266), with these changes:
+
+- Every `string` type becomes a `uint8` enum: condition type (`NONE, TICK, PRICE, RATIO`), action type
+  (`TICK, PRICE, RATIO`), auto-compound/harvest condition type (`FEE_BASED, TIME_BASED`).
+- Rebalance: `autoCompound` becomes an explicit `bool compoundFees` (today only `feeToPrincipalRatioThreshold != 0`
+  matters; the value is never compared). The gte/lte action split stays as signed today.
+- Auto-exit: add `bool withdrawOnly`. Today `tokenOutAddress == 0` means "no swap", but in the router `address(0)` is
+  native; v6 makes the two explicit.
+- Auto-harvest gets its own action struct instead of reusing the exit action (v5 shares `AutoExitAction`, and the
+  backend reads an empty token out as "keep as paid" for harvest too), with `bool keepAsPaid` and `tokenOutAddress`,
+  so harvest-to-native can be signed. *My call* (from the builder check): the typehash is fixed in the router, so the
+  ambiguity has to be settled now.
+- Range order: drop `gteTickAbsolute` / `lteTickAbsolute` — the backend never reads them (it uses the position's own
+  ticks).
+- `maxGasProportionX64` is signed explicitly for every type. The backend's "0 means default 0.29" for
+  compound/harvest moves to sign time; on-chain 0 means no gas fee allowed.
+- Types (user decision, 2026-11-25): **v5's field names and types are kept for every field the router and
+  validator do not read** (ratios, slippages, `minFeeEarnedUsdX64`, condition offsets, `timeBuffer`, …), so the
+  backend's v6 helper is a v5 copy plus the deliberate changes. Read fields compared by order or used in arithmetic
+  become unsigned: `maxGasProportionX64` → `uint64`, rebalance price-action offsets → `uint160`,
+  `signatureTime` → `uint64`. Equality-only reads (`chainId`) keep v5's type. Ratios stay `int256` X64 (the validator
+  never reads them; a ratio of 1.0 is 2^64 and would not fit `uint64`). The full list is in the plan, Task 1.
+
+Exact field list, ordering and typehash strings: builder's call, documented in the code and in §10 as built.
+
+### 6.2 Router: `executeAutomation`
+
+Signature unchanged: `executeAutomation(account, nfpm, tokenId, action, actionData, order, signature)`. Checks, in
+order (each a distinct custom error):
+
+1. `nfpm` has an adapter; `account` holds `tokenId` (wallet or farm) — unchanged.
+2. Decode `OrderV6`; `chainId`, `nfpm` match; `expiration == 0 || block.timestamp <= expiration`;
+   `nonce >= minNonce[account]`.
+3. Signature valid for `account` (EOA or ERC-1271, `SignatureValidator`); digest not cancelled; if one-shot, digest
+   not used.
+4. **Lineage** (§6.3): `order.tokenId` is `tokenId` or an ancestor of it on `account`'s chain.
+5. **Supersede** (§6.4): the order is not older than the newest order of its type already run on this chain.
+6. Build the position view (§6.6) and `staticcall` `orderValidator.validate(...)`; any revert bubbles.
+7. Record the automation account/target (as today), delegatecall the flow.
+8. After the flow: write supersede state, mark one-shot used, write lineage if the flow minted a position (§6.3),
+   emit `OrderExecuted(account, digest, nfpm, tokenId, action)`.
+
+`hashOrder(bytes)` hashes v6. `cancelOrder` / `isOrderCancelled` unchanged. New:
+`invalidateNonces(uint256 newMinNonce)` (caller's own; must increase; emits `NoncesInvalidated(account, newMin)`),
+`minNonce(account)`, `isOrderUsed(account, digest)`, `lineage(account, nfpm, tokenId)`.
+`setOrderValidator(address)` (ADMIN, needs code, frozen by `lock()`), `orderValidator()`.
+`executeAutomation` reverts if no validator is set.
+
+**One-shot types:** REBALANCE with `recurring == false`, AUTO_EXIT, RANGE_ORDER. Marked used after a successful run
+(`used[keccak(account, digest)]`). Compound, harvest and recurring rebalance are reusable.
+
+### 6.3 Lineage
+
+Router-own storage, keyed by account so a transfer breaks the chain:
+
+```
+link[keccak(account, nfpm, tokenId)] = { uint256 root; uint32 seq }   // unset => root = tokenId, seq = 0
+```
+
+- **Write:** when an automated AUTO_ADJUST mints `newId` from `oldId`:
+  `link[newId] = { root: root(oldId), seq: seq(oldId) + 1 }`. Emit
+  `PositionLinked(account, nfpm, oldId, newId, root, seq)` (the backend can map positions from this).
+  The flow reports the minted id through a new per-call flow-state field `RouterStorage.mintedTokenId` (set by
+  `adjustRange` under automation, read and cleared by the router after the delegatecall; appended to the layout).
+  Written for every automated rebalance, recurring or not, because the backend carries compound/harvest/exit orders
+  across a one-off rebalance too.
+- **Check:** with `L(x) = link[keccak(account, nfpm, x)]` (defaults as above), an order signed on `Q = order.tokenId`
+  is valid for position `P = tokenId` iff `root(Q) == root(P) && seq(Q) <= seq(P)`.
+- **No forks:** the validator requires `position.liquidity != 0` for AUTO_ADJUST, so an emptied position cannot be
+  rebalanced again into a second child with the same `seq`.
+- Packing (`root` is a tokenId; real ids fit far below 2^224) is builder's call.
+
+*My call, changed from the shape discussed in chat:* chat proposed `anchor[newId] = order.tokenId` (the authorizing
+order's id). That breaks when only one order type is re-signed: rebalancing under a rebalance order re-signed on T
+would anchor the child to T and cut off a compound order signed on the root. Root + sequence per position, with
+superseding tracked per order type (§6.4), keeps every type's chain intact.
+
+### 6.4 Supersede (per chain, per order type)
+
+```
+latest[keccak(account, nfpm, root, orderType)] = { uint32 seq; uint64 signatureTime }
+```
+
+- **Check:** refuse if `(seq(Q), order.signatureTime) < latest` (lexicographic).
+- **Write after a successful run:** `latest = max(latest, (seq(Q), order.signatureTime))`.
+
+So once an order signed on a newer position (or later on the same position) runs, every older order of that type on
+the chain is dead for good; other types are untouched. Recurring copies in the backend keep the original
+`signatureTime`, which is consistent. Window: an older order still runs until the newer one first runs — the nonce
+(§6.2) closes that when FE/BE integrate it.
+
+### 6.5 OrderValidator (params)
+
+Stateless contract, `validate(uint8 action, bytes actionData, bytes order, PositionView v) external view`. It
+decodes `actionData` per action (the same param structs the flows take) and the order, and reverts with a specific
+error on mismatch. One constructor-immutable tunable (redeploy to change, before lock): `maxPlatformFeeX64`, the cap
+on the unsigned platform fees (protocol/liquidity and the non-gas part of performance). Deploy value 0.1%, twice
+today's largest configured fee (v5 tier fee ≤ 0.05%, `auto_lp_v4_performance_fee_percent` 0.05%); *my call*. The
+router's 30/30/32% caps still apply on top.
+
+**Type → action** (lives in the validator so new order types need no new router; *my call*):
+REBALANCE → AUTO_ADJUST; RANGE_ORDER, AUTO_EXIT → AUTO_EXIT; AUTO_COMPOUND → AUTO_COMPOUND;
+AUTO_HARVEST → AUTO_HARVEST. Anything else reverts.
+
+**All actions:** `params.nfpm == order.nfpm`, `params.tokenId == tokenId` (the router passes `tokenId`; the flow
+already enforces its target).
+
+| Action (order type) | Checks |
+|---|---|
+| AUTO_ADJUST (REBALANCE) | `position.liquidity != 0`; `compoundFees == config.compoundFees`; `gasFeeX64 <= maxGasProportionX64`; `protocolFeeX64`, `performanceFeeX64 <= maxPlatformFeeX64`; every swap's `tokenOut` is `token0` or `token1`; new range matches the gte **or** the lte action (below). |
+| AUTO_EXIT (AUTO_EXIT) | `decrease.liquidity >= position.liquidity` (the flow clamps, so this means "all"); `withdrawOnly` ⇒ `swaps` empty; else `destToken == tokenOutAddress` and every swap's `tokenOut == tokenOutAddress`; fees as above. |
+| AUTO_EXIT (RANGE_ORDER) | full liquidity as above; `destToken` and every swap's `tokenOut` `== (zeroToOne ? token1 : token0)`; fees as above. |
+| AUTO_COMPOUND | `performanceFeeX64 <= maxGasProportionX64 + maxPlatformFeeX64` (gas is folded in, #9245); every swap's `tokenOut` is `token0` or `token1`. |
+| AUTO_HARVEST | `keepAsPaid` ⇒ `swaps` empty; else `destToken == tokenOutAddress` (zero = native) and every swap's `tokenOut == tokenOutAddress`; performance fee as compound. |
+
+`decreaseAndSwap` only uses `destToken` to report `amountOut`; what the user ends up holding is decided by the swaps,
+so the swap `tokenOut` checks are the ones that matter.
+
+**New range** (mirrors `lp-auto-txn/service/executor/util.go:17-126`, using the on-chain current tick `t` instead of
+the trigger candle's close, rounding outward to `tickSpacing`, clamped to MIN/MAX tick):
+
+- TICK: `[floor(t - lowerOff), ceil(t + upperOff)]`.
+- RATIO: `lo = t - (1 - token0Ratio) * tickWidth`, `hi = lo + tickWidth`, then round.
+- PRICE: from the on-chain `sqrtPriceX96` (reversed for `baseToken == 1`):
+  `sqrt(P² ∓ off²)` → ticks, swap-and-negate for base 1, then round.
+
+The backend computed its range from the trigger candle, not the broadcast block, so the check does not pin the
+bounds to `t`. It requires (user decision, 2026-11-25: the tolerance scales with the range, no constant):
+
+- **Shape as signed.** TICK and RATIO: `hi - lo` equals the signed width after outward rounding (exact). PRICE: the
+  width recomputed from the on-chain price, within one `tickSpacing` per side.
+- **The current tick is inside the new range** (`lo <= t < hi`). The range may sit anywhere around `t` as long as it
+  still covers it; it only reverts if the price has left the new range before the tx lands, which would mint an
+  out-of-range position anyway.
+
+Gte vs lte: the validator accepts either action — the backend picks one from the trigger direction, which is
+off-chain (and for base-1 price conditions is flipped relative to the user's wording), and accepting either loses
+nothing worth protecting.
+
+**Not checked:** trigger conditions (§3), `timeBuffer`, swap and liquidity
+slippage, `minLiquidity`, compound/harvest fee-based or time-based conditions (USD and history), the condition's
+`sqrtPriceX96`.
+
+### 6.6 Position view and adapters
+
+The validator needs the position and pool state, which only adapters (delegatecall-only) can read. The router builds
+`PositionView { Position pos; uint160 sqrtPriceX96; int24 tick; int24 tickSpacing }` by delegatecalling the NFPM's
+adapter: `position(nfpm, tokenId)` (exists) and a new `poolState(nfpm, key) returns (sqrtPriceX96, tick,
+tickSpacing)` (new `IAdapter` function; Uni/Pancake/Aero `slot0`, Algebra `globalState`, per adapter). All five
+adapters gain it and are re-registered.
+
+### 6.7 Storage
+
+- Router-own (never written by modules): `minNonce`, `used`, `link`, `latest`, `orderValidator`… *builder's call*
+  whether `orderValidator` sits in router-own storage or `RouterStorage` (it is a registry; `lock()` must freeze it
+  either way).
+- `RouterStorage` (append-only): `mintedTokenId` (per-call flow state, cleared by the router).
+
+## 7. Constraints
+
+- Router stays under 24,576 B runtime with v6 hashing; measure with `forge build --sizes`. If it does not fit, stop
+  and raise it — do not move hashing or signature checks into the validator.
+- Solidity/foundry versions and fork-test setup as the router spec (§7, §8 there). Fork tests need cancun for Aero.
+- All validator math must match the backend's rounding exactly where an exact check is used (TICK/RATIO width).
+
+## 8. Follow-ups
+
+Not in this PR: FE v6 typed data; lp-auto-txn `version/v6` sig helper and order picking (newest per
+type); consume `PositionLinked` instead of `AdjustRange` for mapping; integrate `invalidateNonces` on re-sign.
+
+## 9. Testing
+
+Unit tests for every check and error (lineage across 3 generations, transfer breaks it, supersede per type, re-sign
+mid-chain, one-shot, expiry, nonce, validator per action incl. current tick at range edges, rounding and MIN/MAX clamps), plus fork
+tests of a recurring rebalance chain end to end on at least Uni v3 (Arbitrum) and Aero (Base). Port the backend's
+range-calculation test vectors (`util.go` tests) into the validator tests.
+
+## 10. As built
+
+(to be filled in)
