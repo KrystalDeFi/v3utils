@@ -189,3 +189,12 @@ contract MockDecimalsToken {
         decimals = decimals_;
     }
 }
+
+/// @dev Flow stand-in that always reverts, for "a reverted run leaves no mark" tests.
+contract MockRevertingFlow {
+    error FlowFailed();
+
+    fallback() external payable {
+        revert FlowFailed();
+    }
+}

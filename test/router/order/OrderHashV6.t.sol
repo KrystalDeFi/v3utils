@@ -2,6 +2,7 @@
 pragma solidity ^0.8.0;
 
 import "forge-std/Test.sol";
+import {V3UtilsRouter} from "../../../src/router/V3UtilsRouter.sol";
 import {OrderV6, OrderHashV6, PriceRef} from "../../../src/router/order/OrderV6.sol";
 import {OrderV6Builder} from "./OrderV6Builder.sol";
 
@@ -118,6 +119,15 @@ contract OrderHashV6Test is Test, OrderV6Builder {
         bytes32 expected = vm.eip712HashTypedData(json);
         assertEq(_digest(o), expected);
         assertEq(expected, vm.parseJsonBytes32(json, "._expectedDigest"));
+    }
+
+    /// @dev The router's own digest (domain separator included) equals the typed-data fixture.
+    function test_routerDigest_matchesTypedDataFixture() public {
+        vm.chainId(FIXTURE_CHAIN_ID);
+        deployCodeTo("V3UtilsRouter.sol:V3UtilsRouter", FIXTURE_ROUTER);
+        OrderV6 memory o = _fixtureOrder();
+        string memory json = vm.readFile("test/router/fixtures/order-v6.json");
+        assertEq(V3UtilsRouter(payable(FIXTURE_ROUTER)).hashOrder(abi.encode(o)), vm.eip712HashTypedData(json));
     }
 
     function test_hash_bindsPriceRefsOrderAndLength() public pure {

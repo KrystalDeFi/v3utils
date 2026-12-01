@@ -10,8 +10,10 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {SignatureValidator} from "@krystal/util-contracts/contracts/SignatureValidator.sol";
-import {StructHash} from "../StructHash.sol";
-import {FeeType} from "./RouterTypes.sol";
+import {FeeType, Position, PositionView} from "./RouterTypes.sol";
+import {OrderAuth} from "./base/OrderAuth.sol";
+import {IAdapter} from "./interfaces/IAdapter.sol";
+import {IOrderValidator} from "./interfaces/IOrderValidator.sol";
 import {RouterStorage} from "./RouterStorage.sol";
 import {IRouterErrors} from "./IRouterErrors.sol";
 import {IFarm} from "./interfaces/IFarm.sol";
@@ -28,24 +30,18 @@ import {IFarm} from "./interfaces/IFarm.sol";
 /// OPERATOR_ROLE runs signed orders; WITHDRAWER_ROLE rescues stray assets.
 /// @custom:security ADMIN_ROLE has custody-level power over every approving user's positions until `lock()`, and
 /// DEFAULT_ADMIN_ROLE can grant itself ADMIN_ROLE, so it carries the same power; hold both behind a timelock.
-/// A signed order binds only the chain and the NFPM, not the action, tokenId or actionData: OPERATOR_ROLE is trusted to
-/// run only what the account's order describes.
-contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Receiver, IRouterErrors {
+/// A signed v6 order is checked for chain, NFPM, expiry, nonce, signature, cancel and one-shot use here; the action,
+/// tokenId and actionData are checked against it by the staticcalled `OrderValidator`.
+contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Receiver, OrderAuth {
     using SafeERC20 for IERC20;
 
     bytes32 public constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
     bytes32 public constant WITHDRAWER_ROLE = keccak256("WITHDRAWER_ROLE");
-    bytes32 internal constant DOMAIN_TYPE_HASH =
-        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
-
-    /// @notice EIP-712 domain separator of signed orders (name "V3UtilsRouter", version "1", this router).
-    bytes32 public immutable DOMAIN_SEPARATOR;
     /// @dev The deploying tx.origin: the only address allowed to call `initialize` (front-run guard, as in Common).
     address private immutable _initializer;
 
     bool private _initialized;
-    mapping(bytes32 => bool) private _cancelledOrder;
 
     event ModuleSet(bytes4 indexed selector, address module);
     event AdapterSet(address indexed nfpm, address adapter);
@@ -60,9 +56,6 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     constructor() {
         _initializer = tx.origin;
-        DOMAIN_SEPARATOR = keccak256(
-            abi.encode(DOMAIN_TYPE_HASH, keccak256("V3UtilsRouter"), keccak256("1"), block.chainid, address(this))
-        );
     }
 
     /// @notice Grants DEFAULT_ADMIN_ROLE + ADMIN_ROLE to `admin`, OPERATOR_ROLE to `operator` and WITHDRAWER_ROLE
@@ -125,14 +118,26 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         bytes calldata order,
         bytes calldata signature
     ) external onlyRole(OPERATOR_ROLE) nonReentrant whenNotPaused returns (bytes memory ret) {
-        RouterStorage.Layout storage s = RouterStorage.layout();
-        if (s.adapter[nfpm] == address(0)) revert UnsupportedNfpm();
-        if (!_isHolder(s.farm[nfpm], account, nfpm, tokenId)) revert NotPositionHolder();
-        _validateOrder(account, nfpm, order, signature);
+        {
+            RouterStorage.Layout storage s = RouterStorage.layout();
+            if (s.adapter[nfpm] == address(0)) revert UnsupportedNfpm();
+            if (!_isHolder(s.farm[nfpm], account, nfpm, tokenId)) revert NotPositionHolder();
+        }
+        (bytes32 digest, bool oneShot) = _authorize(account, nfpm, order, signature);
+        _validate(nfpm, tokenId, action, actionData, order);
+        ret = _runFlow(account, nfpm, tokenId, action, actionData);
+        if (oneShot) _markUsed(account, digest);
+        emit OrderExecuted(account, digest, nfpm, tokenId, action);
+    }
 
+    /// @dev Records the automation target, delegatecalls the flow mapped to `action` and clears the record.
+    function _runFlow(address account, address nfpm, uint256 tokenId, uint8 action, bytes calldata actionData)
+        private
+        returns (bytes memory ret)
+    {
+        RouterStorage.Layout storage s = RouterStorage.layout();
         bytes4 sel = s.autoSelector[action];
         if (sel == bytes4(0)) revert UnknownSelector();
-
         s.automationAccount = account;
         s.automationTarget = keccak256(abi.encode(nfpm, tokenId));
         ret = _delegate(sel, abi.encodePacked(sel, actionData));
@@ -142,20 +147,11 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     // ---------------------------------------------------------------- orders
 
-    /// @notice EIP-712 digest of an abi-encoded `StructHash.Order`.
-    function hashOrder(bytes calldata order) external view returns (bytes32) {
-        return _digest(abi.decode(order, (StructHash.Order)));
-    }
-
     /// @notice Cancel an order (identified by its EIP-712 digest) signed by the caller.
     function cancelOrder(bytes32 hash, bytes calldata signature) external {
         if (!SignatureValidator.isValidSignatureNow(msg.sender, hash, signature)) revert InvalidSignature();
-        _cancelledOrder[_cancelKey(msg.sender, hash)] = true;
+        _cancel(msg.sender, hash);
         emit CancelOrder(msg.sender, hash, signature);
-    }
-
-    function isOrderCancelled(address actor, bytes32 hash) external view returns (bool) {
-        return _cancelledOrder[_cancelKey(actor, hash)];
     }
 
     // ---------------------------------------------------------------- registries (frozen by lock)
@@ -187,6 +183,14 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         if (RouterStorage.layout().locked) revert Locked();
         RouterStorage.layout().autoSelector[action] = selector;
         emit AutoSelectorSet(action, selector);
+    }
+
+    /// @notice Sets the `OrderValidator` that `executeAutomation` staticcalls; `address(0)` unsets it (and so stops
+    /// automation).
+    function setOrderValidator(address validator_) external onlyRole(ADMIN_ROLE) {
+        _checkTarget(validator_);
+        _orderValidator = validator_;
+        emit OrderValidatorSet(validator_);
     }
 
     // ---------------------------------------------------------------- config
@@ -376,26 +380,25 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         if (target != address(0) && target.code.length == 0) revert InvalidTarget();
     }
 
-    /// @dev Chain and position manager binding, then: `account` signed the order and has not cancelled it.
-    function _validateOrder(address account, address nfpm, bytes calldata order, bytes calldata signature)
+    /// @dev Builds the position view through the NFPM's adapter (delegatecall, as flows do) and `staticcall`s the
+    /// validator with it; a revert bubbles unchanged.
+    function _validate(address nfpm, uint256 tokenId, uint8 action, bytes calldata actionData, bytes calldata order)
         private
-        view
     {
-        StructHash.Order memory o = abi.decode(order, (StructHash.Order));
-        if (o.chainId != int64(int256(block.chainid))) revert WrongChainId();
-        if (o.nfpmAddress != nfpm) revert WrongPositionManager();
-        bytes32 digest = _digest(o);
-        if (!SignatureValidator.isValidSignatureNow(account, digest, signature)) revert InvalidSignature();
-        if (_cancelledOrder[_cancelKey(account, digest)]) revert OrderCancelled();
-    }
-
-    function _digest(StructHash.Order memory o) private view returns (bytes32) {
-        return keccak256(abi.encodePacked("\x19\x01", DOMAIN_SEPARATOR, StructHash._hash(o)));
-    }
-
-    /// @dev Keyed on the digest (not the signature bytes, which can be re-encoded) and scoped per actor.
-    function _cancelKey(address actor, bytes32 digest) private pure returns (bytes32) {
-        return keccak256(abi.encode(actor, digest));
+        address validator = _orderValidator;
+        if (validator == address(0)) revert NoOrderValidator();
+        address adapter_ = RouterStorage.layout().adapter[nfpm];
+        PositionView memory v;
+        v.nfpm = nfpm;
+        v.tokenId = tokenId;
+        (bool ok, bytes memory ret) = adapter_.delegatecall(abi.encodeCall(IAdapter.position, (nfpm, tokenId)));
+        if (!ok) _bubble(ret);
+        v.position = abi.decode(ret, (Position));
+        (ok, ret) = adapter_.delegatecall(abi.encodeCall(IAdapter.poolState, (nfpm, v.position.key)));
+        if (!ok) _bubble(ret);
+        (v.sqrtPriceX96, v.tick, v.tickSpacing) = abi.decode(ret, (uint160, int24, int24));
+        (ok, ret) = validator.staticcall(abi.encodeCall(IOrderValidator.validate, (action, actionData, order, v)));
+        if (!ok) _bubble(ret);
     }
 
     function _bubble(bytes memory ret) private pure {

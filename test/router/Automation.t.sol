@@ -5,7 +5,10 @@ import {Vm} from "forge-std/Vm.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "v3-periphery/interfaces/INonfungiblePositionManager.sol";
-import {StructHash} from "../../src/StructHash.sol";
+import {OrderV6} from "../../src/router/order/OrderV6.sol";
+import {OrderValidator} from "../../src/router/validator/OrderValidator.sol";
+import {IOrderValidator} from "../../src/router/interfaces/IOrderValidator.sol";
+import {OrderV6Builder} from "./order/OrderV6Builder.sol";
 import {RouterStorage} from "../../src/router/RouterStorage.sol";
 import {CoreModify} from "../../src/router/modules/CoreModify.sol";
 import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
@@ -26,18 +29,44 @@ import {UniV3FlowBase} from "./flows/UniV3FlowBase.sol";
 import {AeroFarmBase, ITestGauge} from "./farms/AeroFarmBase.sol";
 
 /// @dev Order building, signing and the operator call, shared by the Arbitrum and Base suites.
-abstract contract AutomationOrders is RouterTestBase {
-    function _order(address nfpm, uint256 tokenId) internal view returns (StructHash.Order memory o) {
-        o.chainId = int64(int256(block.chainid));
-        o.nfpmAddress = nfpm;
-        o.tokenId = tokenId;
-        o.orderType = "ORDER_TYPE_REBALANCE";
-        o.signatureTime = int64(int256(block.timestamp));
+abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
+    uint64 internal constant MAX_PLATFORM_FEE_X64 = 18446744073709551; // 0.1% of 2^64
+
+    /// @dev Registers the real validator, as deployed.
+    function _setValidator() internal {
+        address validator = address(new OrderValidator(MAX_PLATFORM_FEE_X64));
+        vm.prank(routerAdmin);
+        router.setOrderValidator(validator);
     }
 
-    function _sign(uint256 key, bytes memory order) internal view returns (bytes memory) {
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, router.hashOrder(order));
-        return abi.encodePacked(r, s, v);
+    /// @dev A recurring rebalance order, for tests that fail before the validator runs.
+    function _order(address nfpm, uint256 tokenId) internal view returns (OrderV6 memory) {
+        return _rebalanceOrder(nfpm, tokenId, true);
+    }
+
+    /// @dev The order a user would have signed for the flow `data` runs: same kind, same destination token, and for a
+    /// rebalance the width and `compoundFees` of the new range.
+    function _orderFor(AutoAction action, address nfpm, uint256 tokenId, bytes memory data)
+        internal
+        view
+        returns (OrderV6 memory o)
+    {
+        if (action == AutoAction.AUTO_ADJUST) {
+            AdjustRangeParams memory p = abi.decode(data, (AdjustRangeParams));
+            o = _rebalanceOrder(nfpm, tokenId, true);
+            uint32 width = uint32(uint24(p.mint.tickUpper - p.mint.tickLower));
+            o.config.rebalanceConfig.compoundFees = p.compoundFees;
+            o.config.rebalanceConfig.rebalanceAction.tickOffsetGteAction.tickLowerOffset = width / 2;
+            o.config.rebalanceConfig.rebalanceAction.tickOffsetGteAction.tickUpperOffset = width - width / 2;
+            o.config.rebalanceConfig.rebalanceAction.tickOffsetLteAction.tickLowerOffset = width / 2;
+            o.config.rebalanceConfig.rebalanceAction.tickOffsetLteAction.tickUpperOffset = width - width / 2;
+        } else if (action == AutoAction.AUTO_EXIT) {
+            o = _exitOrder(nfpm, tokenId, abi.decode(data, (DecreaseAndSwapParams)).destToken, false);
+        } else if (action == AutoAction.AUTO_COMPOUND) {
+            o = _compoundOrder(nfpm, tokenId);
+        } else {
+            o = _harvestOrder(nfpm, tokenId, abi.decode(data, (HarvestParams)).destToken, false);
+        }
     }
 
     /// @dev The operator runs `action` for `account`, under an order for (`nfpm`, `tokenId`) signed by `key`.
@@ -49,8 +78,8 @@ abstract contract AutomationOrders is RouterTestBase {
         AutoAction action,
         bytes memory actionData
     ) internal returns (bytes memory) {
-        bytes memory order = abi.encode(_order(nfpm, tokenId));
-        return _autoWith(account, nfpm, tokenId, action, actionData, order, _sign(key, order));
+        (bytes memory order, bytes memory sig) = _signV6(router, key, _orderFor(action, nfpm, tokenId, actionData));
+        return _autoWith(account, nfpm, tokenId, action, actionData, order, sig);
     }
 
     function _autoWith(
@@ -91,6 +120,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         _registerModule(ICoreModify.adjustRange.selector, address(coreModify));
         _registerModule(ICoreModify.compound.selector, address(coreModify));
         _registerModule(ICoreModify.harvest.selector, address(coreModify));
+        _setValidator();
     }
 
     function _churn() internal {
@@ -194,7 +224,8 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         _assertRecordCleared();
     }
 
-    /// @dev `actionData` names another position than the one the order and holder check covered: the flow refuses.
+    /// @dev `actionData` names another position than the one the order and holder check covered: the validator refuses (the flow's own `NotAutomation`
+    /// guard is covered in CoreBase.t.sol).
     function test_auto_paramsTargetMismatch_reverts() public {
         (uint256 tokenId,) = _aliceMints();
         _dealAndApprove(WETH, alice, IN_WETH);
@@ -204,9 +235,8 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         );
         assertTrue(other != tokenId);
         // the order, holder check and recorded target are for `tokenId`; the params are for alice's other NFT
-        bytes memory order = abi.encode(_order(NFPM, tokenId));
-        bytes memory sig = _sign(aliceKey, order);
-        vm.expectRevert(IRouterErrors.NotAutomation.selector);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, _order(NFPM, tokenId));
+        vm.expectRevert(IOrderValidator.WrongTarget.selector);
         _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, abi.encode(_adjustParams(other)), order, sig);
         assertGt(_liquidityOf(other), 0, "other position untouched");
     }
@@ -215,8 +245,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         (uint256 tokenId,) = _aliceMints();
         (address mallory, uint256 malloryKey) = makeAddrAndKey("auMallory");
         // mallory signs a perfectly valid order, but does not hold alice's NFT
-        bytes memory order = abi.encode(_order(NFPM, tokenId));
-        bytes memory sig = _sign(malloryKey, order);
+        (bytes memory order, bytes memory sig) = _signV6(router, malloryKey, _order(NFPM, tokenId));
         vm.expectRevert(IRouterErrors.NotPositionHolder.selector);
         _autoWith(mallory, NFPM, tokenId, AutoAction.AUTO_ADJUST, abi.encode(_adjustParams(tokenId)), order, sig);
         assertEq(IERC721(NFPM).ownerOf(tokenId), alice);
@@ -226,16 +255,13 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         (uint256 tokenId,) = _aliceMints();
         bytes memory data = abi.encode(_adjustParams(tokenId));
 
-        StructHash.Order memory o = _order(NFPM, tokenId);
+        OrderV6 memory o = _order(NFPM, tokenId);
         o.chainId = int64(int256(block.chainid)) + 1;
-        bytes memory order = abi.encode(o);
-        bytes memory sig = _sign(aliceKey, order);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
         vm.expectRevert(IRouterErrors.WrongChainId.selector);
         _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
 
-        o = _order(address(0xdead), tokenId);
-        order = abi.encode(o);
-        sig = _sign(aliceKey, order);
+        (order, sig) = _signV6(router, aliceKey, _order(address(0xdead), tokenId));
         vm.expectRevert(IRouterErrors.WrongPositionManager.selector);
         _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
     }
@@ -243,16 +269,14 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
     function test_auto_badSignature_reverts() public {
         (uint256 tokenId,) = _aliceMints();
         (, uint256 otherKey) = makeAddrAndKey("auOther");
-        bytes memory order = abi.encode(_order(NFPM, tokenId));
-        bytes memory sig = _sign(otherKey, order);
+        (bytes memory order, bytes memory sig) = _signV6(router, otherKey, _order(NFPM, tokenId));
         vm.expectRevert(IRouterErrors.InvalidSignature.selector);
         _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, abi.encode(_adjustParams(tokenId)), order, sig);
     }
 
     function test_auto_cancelledOrder_reverts() public {
         (uint256 tokenId,) = _aliceMints();
-        bytes memory order = abi.encode(_order(NFPM, tokenId));
-        bytes memory sig = _sign(aliceKey, order);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, _order(NFPM, tokenId));
         bytes32 digest = router.hashOrder(order);
         vm.prank(alice);
         router.cancelOrder(digest, sig);
@@ -263,8 +287,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
 
     function test_auto_onlyOperator() public {
         (uint256 tokenId,) = _aliceMints();
-        bytes memory order = abi.encode(_order(NFPM, tokenId));
-        bytes memory sig = _sign(aliceKey, order);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, _order(NFPM, tokenId));
         // neither the account itself nor a stranger may run the bot path
         vm.prank(alice);
         vm.expectRevert();
@@ -306,6 +329,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
     function setUp() public {
         _setUpAero(false);
         (, stakerKey) = makeAddrAndKey("aeroStaker");
+        _setValidator();
         _approveGauge(staker, GAUGE_A, true);
         vm.prank(staker);
         IERC721(NFPM).setApprovalForAll(address(router), true);
@@ -406,8 +430,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
     function test_auto_notHolder_staked_reverts() public {
         uint256 tokenId = _stakedA();
         (address mallory, uint256 malloryKey) = makeAddrAndKey("aeroMallory");
-        bytes memory order = abi.encode(_order(NFPM, tokenId));
-        bytes memory sig = _sign(malloryKey, order);
+        (bytes memory order, bytes memory sig) = _signV6(router, malloryKey, _order(NFPM, tokenId));
         bytes memory data = abi.encode(_adjustParams(tokenId, POOL_A, TS_A));
         vm.expectRevert(IRouterErrors.NotPositionHolder.selector);
         _autoWith(mallory, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
@@ -418,9 +441,8 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         uint256 tokenId = _stakedA();
         uint256 other = _mint(staker, _mintParams(_key(WETH, USDC_BASE, TS_A), POOL_A, 1 ether, 2_500e6, true));
         bytes memory data = abi.encode(_adjustParams(other, POOL_A, TS_A));
-        bytes memory order = abi.encode(_order(NFPM, tokenId));
-        bytes memory sig = _sign(stakerKey, order);
-        vm.expectRevert(IRouterErrors.NotAutomation.selector);
+        (bytes memory order, bytes memory sig) = _signV6(router, stakerKey, _order(NFPM, tokenId));
+        vm.expectRevert(IOrderValidator.WrongTarget.selector);
         _autoWith(staker, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
         _assertStaked(GAUGE_A, staker, other);
     }

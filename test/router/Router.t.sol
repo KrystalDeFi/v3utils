@@ -11,7 +11,10 @@ import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
 import {RouterStorage} from "../../src/router/RouterStorage.sol";
 import {IRouterErrors} from "../../src/router/IRouterErrors.sol";
 import {FeeType, AutoAction} from "../../src/router/RouterTypes.sol";
-import {StructHash} from "../../src/StructHash.sol";
+import {Position, PoolKey, PositionView} from "../../src/router/RouterTypes.sol";
+import {OrderV6, OrderHashV6} from "../../src/router/order/OrderV6.sol";
+import {OrderV6Builder} from "./order/OrderV6Builder.sol";
+import {MockOrderValidator} from "./mocks/MockOrderValidator.sol";
 import {
     MockModule,
     MockFarm,
@@ -21,20 +24,25 @@ import {
     MockReentrantModule,
     MockERC20,
     MockERC721,
-    MockNativePayer
+    MockNativePayer,
+    MockRevertingFlow
 } from "./mocks/MockModule.sol";
 
-contract RouterTest is Test {
+contract RouterTest is Test, OrderV6Builder {
     uint64 constant GAS_CAP = 5534023222112865280;
     uint64 constant PROTOCOL_CAP = 5534023222112865280;
     uint64 constant PERFORMANCE_CAP = 5902958103587057000;
 
     event CancelOrder(address user, bytes32 hash, bytes signature);
     event AutoSelectorSet(uint8 indexed action, bytes4 selector);
+    event OrderValidatorSet(address validator);
+    event NoncesInvalidated(address indexed account, uint256 newMinNonce);
+    event OrderExecuted(address indexed account, bytes32 indexed digest, address nfpm, uint256 tokenId, uint8 action);
 
     V3UtilsRouter router;
     MockModule module;
     MockNfpm nfpm;
+    MockOrderValidator validator;
 
     address deployer = makeAddr("routerDeployer");
     address admin = makeAddr("routerAdmin");
@@ -57,6 +65,24 @@ contract RouterTest is Test {
         _mapAutoSelectors();
         module = new MockModule();
         nfpm = new MockNfpm();
+        validator = new MockOrderValidator();
+        vm.startPrank(admin);
+        router.setOrderValidator(address(validator));
+        router.setModule(MockModule.setView.selector, address(module));
+        vm.stopPrank();
+        _setView(_view(), 79228162514264337593543950336, 7, 10);
+    }
+
+    function _view() internal pure returns (Position memory p) {
+        p.key = PoolKey(address(0xA1), address(0xB2), 500, 10, address(0));
+        p.tickLower = -100;
+        p.tickUpper = 100;
+        p.liquidity = 12345;
+    }
+
+    /// @dev Sets what the adapter stand-in reports; it runs delegatecalled, so it stores in the router's context.
+    function _setView(Position memory p, uint160 sqrtPriceX96, int24 tick, int24 tickSpacing) internal {
+        router.execute(abi.encodeCall(MockModule.setView, (p, sqrtPriceX96, tick, tickSpacing)));
     }
 
     // ------------------------------------------------------------------ helpers
@@ -80,14 +106,9 @@ contract RouterTest is Test {
         return vm.load(address(router), bytes32(uint256(RouterStorage.SLOT) + offset));
     }
 
+    /// @dev A recurring rebalance order (reusable); tests that need another kind build it with the builders.
     function _order(address nfpm_, uint256 tokenId) internal view returns (bytes memory) {
-        StructHash.Order memory o;
-        o.chainId = int64(int256(block.chainid));
-        o.nfpmAddress = nfpm_;
-        o.tokenId = tokenId;
-        o.orderType = "ORDER_TYPE_REBALANCE";
-        o.signatureTime = int64(int256(block.timestamp));
-        return abi.encode(o);
+        return abi.encode(_rebalanceOrder(nfpm_, tokenId, true));
     }
 
     function _sign(uint256 key, bytes memory order) internal view returns (bytes memory) {
@@ -536,8 +557,7 @@ contract RouterTest is Test {
         bytes memory order = _order(address(nfpm), 1);
         bytes32 digest = router.hashOrder(order);
         assertEq(
-            digest,
-            keccak256(abi.encodePacked("\x19\x01", domain, StructHash._hash(abi.decode(order, (StructHash.Order)))))
+            digest, keccak256(abi.encodePacked("\x19\x01", domain, OrderHashV6.hash(abi.decode(order, (OrderV6)))))
         );
 
         // a signature by someone else cannot cancel alice's order
@@ -617,7 +637,7 @@ contract RouterTest is Test {
         _auto(bob, a, aOrder, aSig);
 
         // 4. order: chain, NFPM, signature
-        StructHash.Order memory o = abi.decode(aOrder, (StructHash.Order));
+        OrderV6 memory o = abi.decode(aOrder, (OrderV6));
         o.chainId = 999;
         bytes memory bad = abi.encode(o);
         bytes memory badSig = _sign(aliceKey, bad);
@@ -806,6 +826,244 @@ contract RouterTest is Test {
         ret = _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
         (,, data) = abi.decode(ret, (address, bytes32, bytes));
         assertEq(data, abi.encodePacked(sel, aData));
+    }
+
+    // ------------------------------------------------------------------ v6 order authorization
+
+    function _readyAuto() internal {
+        _setUpAutomation();
+        vm.startPrank(admin);
+        router.setAdapter(address(nfpm), address(module));
+        router.setModule(ICoreModify.adjustRange.selector, address(module));
+        router.setModule(ICoreModify.decreaseAndSwap.selector, address(module));
+        router.setModule(ICoreModify.compound.selector, address(module));
+        router.setModule(ICoreModify.harvest.selector, address(module));
+        vm.stopPrank();
+    }
+
+    /// @dev Signs `o` as alice and runs `action` as the operator.
+    function _run(OrderV6 memory o, AutoAction action) internal returns (bytes32 digest) {
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        digest = router.hashOrder(order);
+        _auto(alice, action, order, sig);
+    }
+
+    function test_auto_expiredOrder_reverts() public {
+        _readyAuto();
+        OrderV6 memory o = _rebalanceOrder(address(nfpm), TOKEN_ID, true);
+        o.expiration = uint64(block.timestamp + 100);
+        _run(o, AutoAction.AUTO_ADJUST); // exactly at expiration is still valid (warp below)
+        vm.warp(o.expiration);
+        _run(o, AutoAction.AUTO_ADJUST);
+        vm.warp(uint256(o.expiration) + 1);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(IRouterErrors.OrderExpired.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        // expiry is checked before the signature
+        bytes memory bobSig = _sign(bobKey, order);
+        vm.expectRevert(IRouterErrors.OrderExpired.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, bobSig);
+    }
+
+    function test_auto_expirationZero_neverExpires() public {
+        _readyAuto();
+        OrderV6 memory o = _rebalanceOrder(address(nfpm), TOKEN_ID, true);
+        assertEq(o.expiration, 0);
+        vm.warp(block.timestamp + 3650 days);
+        _run(o, AutoAction.AUTO_ADJUST);
+    }
+
+    function test_auto_nonceBelowMin_reverts() public {
+        _readyAuto();
+        vm.prank(alice);
+        router.invalidateNonces(5);
+        OrderV6 memory o = _rebalanceOrder(address(nfpm), TOKEN_ID, true);
+        o.nonce = 4;
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(IRouterErrors.InvalidNonce.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        // nonce is checked before the signature
+        bytes memory bobSig = _sign(bobKey, order);
+        vm.expectRevert(IRouterErrors.InvalidNonce.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, bobSig);
+        o.nonce = 5; // equal to the minimum is valid
+        _run(o, AutoAction.AUTO_ADJUST);
+        o.nonce = type(uint256).max;
+        _run(o, AutoAction.AUTO_ADJUST);
+    }
+
+    function test_invalidateNonces_mustIncrease() public {
+        assertEq(router.minNonce(alice), 0);
+        vm.startPrank(alice);
+        vm.expectRevert(IRouterErrors.InvalidNonce.selector);
+        router.invalidateNonces(0);
+        vm.expectEmit(address(router));
+        emit NoncesInvalidated(alice, 3);
+        router.invalidateNonces(3);
+        assertEq(router.minNonce(alice), 3);
+        vm.expectRevert(IRouterErrors.InvalidNonce.selector);
+        router.invalidateNonces(3);
+        vm.expectRevert(IRouterErrors.InvalidNonce.selector);
+        router.invalidateNonces(2);
+        router.invalidateNonces(type(uint256).max);
+        vm.stopPrank();
+        assertEq(router.minNonce(alice), type(uint256).max);
+    }
+
+    function test_invalidateNonces_onlyOwnAccount() public {
+        vm.prank(alice);
+        router.invalidateNonces(9);
+        assertEq(router.minNonce(alice), 9);
+        assertEq(router.minNonce(bob), 0);
+        vm.prank(bob);
+        router.invalidateNonces(1);
+        assertEq(router.minNonce(bob), 1);
+        assertEq(router.minNonce(alice), 9);
+    }
+
+    function test_auto_oneShot_secondRunReverts() public {
+        _readyAuto();
+        OrderV6[3] memory os = [
+            _rebalanceOrder(address(nfpm), TOKEN_ID, false),
+            _exitOrder(address(nfpm), TOKEN_ID, address(0), true),
+            _rangeOrder(address(nfpm), TOKEN_ID, true)
+        ];
+        AutoAction[3] memory actions = [AutoAction.AUTO_ADJUST, AutoAction.AUTO_EXIT, AutoAction.AUTO_EXIT];
+        for (uint256 i; i < 3; ++i) {
+            (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, os[i]);
+            bytes32 digest = router.hashOrder(order);
+            assertFalse(router.isOrderUsed(alice, digest));
+            _auto(alice, actions[i], order, sig);
+            assertTrue(router.isOrderUsed(alice, digest), "marked");
+            assertFalse(router.isOrderUsed(bob, digest), "scoped per account");
+            vm.expectRevert(IRouterErrors.OrderUsed.selector);
+            _auto(alice, actions[i], order, sig);
+        }
+        // a fresh order of the same kind (different nonce, so a different digest) runs
+        OrderV6 memory again = _exitOrder(address(nfpm), TOKEN_ID, address(0), true);
+        again.nonce = 1;
+        _run(again, AutoAction.AUTO_EXIT);
+    }
+
+    function test_auto_recurringAndCompound_reusable() public {
+        _readyAuto();
+        OrderV6[3] memory os = [
+            _rebalanceOrder(address(nfpm), TOKEN_ID, true),
+            _compoundOrder(address(nfpm), TOKEN_ID),
+            _harvestOrder(address(nfpm), TOKEN_ID, address(0), true)
+        ];
+        AutoAction[3] memory actions = [AutoAction.AUTO_ADJUST, AutoAction.AUTO_COMPOUND, AutoAction.AUTO_HARVEST];
+        for (uint256 i; i < 3; ++i) {
+            bytes32 digest = _run(os[i], actions[i]);
+            _run(os[i], actions[i]);
+            _run(os[i], actions[i]);
+            assertFalse(router.isOrderUsed(alice, digest));
+        }
+    }
+
+    /// A one-shot order whose flow reverts stays unused and can be retried.
+    function test_oneShot_revertedRunNotMarked() public {
+        _readyAuto();
+        OrderV6 memory o = _exitOrder(address(nfpm), TOKEN_ID, address(0), true);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        bytes32 digest = router.hashOrder(order);
+
+        address failing = address(new MockRevertingFlow());
+        vm.prank(admin);
+        router.setModule(ICoreModify.decreaseAndSwap.selector, failing);
+        vm.expectRevert(MockRevertingFlow.FlowFailed.selector);
+        _auto(alice, AutoAction.AUTO_EXIT, order, sig);
+        assertFalse(router.isOrderUsed(alice, digest));
+
+        vm.prank(admin);
+        router.setModule(ICoreModify.decreaseAndSwap.selector, address(module));
+        _auto(alice, AutoAction.AUTO_EXIT, order, sig);
+        assertTrue(router.isOrderUsed(alice, digest));
+    }
+
+    function test_auto_noValidator_reverts() public {
+        _readyAuto();
+        vm.prank(admin);
+        router.setOrderValidator(address(0));
+        assertEq(router.orderValidator(), address(0));
+        vm.expectRevert(IRouterErrors.NoOrderValidator.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        vm.prank(admin);
+        router.setOrderValidator(address(validator));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
+    function test_auto_validatorRevertBubbles() public {
+        _readyAuto();
+        validator.setReject(true, 9);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Rejected.selector, 9));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        // a rejected one-shot run is not marked
+        OrderV6 memory o = _exitOrder(address(nfpm), TOKEN_ID, address(0), true);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Rejected.selector, 9));
+        _auto(alice, AutoAction.AUTO_EXIT, order, sig);
+        assertFalse(router.isOrderUsed(alice, router.hashOrder(order)));
+    }
+
+    /// The validator gets the action, the flow's params, the order and the position as the adapter reports it.
+    function test_auto_validatorGetsPositionView() public {
+        _readyAuto();
+        Position memory p = _view();
+        p.tickLower = -887270;
+        p.tickUpper = 887270;
+        p.liquidity = 777;
+        p.key.fee = 3000;
+        p.key.tickSpacing = 60;
+        _setView(p, 4295128740, -42, 60);
+        PositionView memory pv = PositionView(address(nfpm), TOKEN_ID, p, 4295128740, -42, 60);
+
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+
+        // the expectation has teeth: any difference makes the mock refuse
+        pv.tick = -41;
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "view"));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        pv.tick = -42;
+        validator.expect(uint8(AutoAction.AUTO_EXIT), aData, aOrder, pv);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "action"));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
+    function test_setOrderValidator_lockedAndCodeChecks() public {
+        address v2 = address(new MockOrderValidator());
+        bytes32 adminRole = router.ADMIN_ROLE();
+        vm.prank(alice);
+        vm.expectRevert(_missingRole(alice, adminRole));
+        router.setOrderValidator(v2);
+
+        vm.startPrank(admin);
+        vm.expectRevert(IRouterErrors.InvalidTarget.selector);
+        router.setOrderValidator(makeAddr("routerNoCode"));
+        vm.expectEmit(address(router));
+        emit OrderValidatorSet(v2);
+        router.setOrderValidator(v2);
+        assertEq(router.orderValidator(), v2);
+        router.setOrderValidator(address(0));
+        assertEq(router.orderValidator(), address(0));
+        router.setOrderValidator(address(validator));
+        router.lock();
+        vm.expectRevert(IRouterErrors.Locked.selector);
+        router.setOrderValidator(v2);
+        vm.expectRevert(IRouterErrors.Locked.selector);
+        router.setOrderValidator(address(0));
+        vm.stopPrank();
+        assertEq(router.orderValidator(), address(validator));
+    }
+
+    function test_auto_emitsOrderExecuted() public {
+        _readyAuto();
+        bytes32 digest = router.hashOrder(aOrder);
+        vm.expectEmit(address(router));
+        emit OrderExecuted(alice, digest, address(nfpm), TOKEN_ID, uint8(AutoAction.AUTO_ADJUST));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
     }
 
     function test_reentrancy_blocked() public {
