@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: BUSL-1.1
+pragma solidity ^0.8.0;
+pragma abicoder v2;
+
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {TickMath} from "v3-core/libraries/TickMath.sol";
+import {OrderV6Enums, TickOffsetAction, PriceOffsetAction, TokenRatioAction} from "../order/OrderV6.sol";
+
+/// @notice Checks that a rebalance's new range [lo, hi) has the shape the user signed, given the current price.
+/// The off-chain backend (lp-auto-txn executor/util.go) derives the range and rounds it outward to the tick
+/// spacing, so the check allows the rounding slack instead of requiring an exact match.
+library RangeCheck {
+    int256 private constant MIN_TICK = -887272;
+    int256 private constant MAX_TICK = 887272;
+
+    function matches(
+        uint8 actionType,
+        TickOffsetAction memory t,
+        PriceOffsetAction memory p,
+        TokenRatioAction memory r,
+        uint160 sqrtPriceX96,
+        int24 tick,
+        int24 spacing,
+        int24 lo,
+        int24 hi
+    ) internal pure returns (bool) {
+        if (spacing <= 0) return false;
+        int256 s = spacing;
+        if (lo % spacing != 0 || hi % spacing != 0 || lo >= hi || tick < lo || tick >= hi) return false;
+
+        int256 minU = (MIN_TICK / s) * s;
+        int256 maxU = (MAX_TICK / s) * s;
+        bool clamped = lo == minU || hi == maxU;
+        int256 width = int256(hi) - int256(lo);
+
+        if (actionType == OrderV6Enums.ACTION_TICK) {
+            return _widthOk(uint256(t.tickLowerOffset) + uint256(t.tickUpperOffset), s, width, clamped);
+        }
+        if (actionType == OrderV6Enums.ACTION_RATIO) {
+            return _widthOk(r.tickWidth, s, width, clamped);
+        }
+        if (actionType == OrderV6Enums.ACTION_PRICE) {
+            (int256 loE, int256 hiE) = _expectedPriceRange(p, sqrtPriceX96, s, minU, maxU);
+            int256 diff = width - (hiE - loE);
+            if (diff < 0) diff = -diff;
+            return clamped || diff <= 2 * s;
+        }
+        return false;
+    }
+
+    /// base = max(ceil(w / s) * s, s). Outward rounding of an unaligned anchor adds at most one spacing.
+    function _widthOk(uint256 w, int256 s, int256 width, bool clamped) private pure returns (bool) {
+        uint256 us = uint256(s);
+        int256 base = int256(((w + us - 1) / us) * us);
+        if (base < s) base = s;
+        if (clamped) return width <= base + s;
+        return width == base || width == base + s;
+    }
+
+    /// @dev The backend range for a PRICE action: sqrt(p^2 - lo^2) and sqrt(p^2 + hi^2) in token-0-per-base terms,
+    /// converted to ticks, reversed for baseToken 1, rounded outward to spacing and clamped to [minU, maxU].
+    function _expectedPriceRange(PriceOffsetAction memory a, uint160 sqrtPriceX96, int256 s, int256 minU, int256 maxU)
+        private
+        pure
+        returns (int256 loE, int256 hiE)
+    {
+        if (sqrtPriceX96 == 0) return (minU, maxU);
+        uint256 p = a.baseToken == 1 ? (uint256(1) << 192) / sqrtPriceX96 : sqrtPriceX96;
+        uint256 lowOff = a.lowerOffsetSqrtPriceX96;
+        uint256 upOff = a.upperOffsetSqrtPriceX96;
+
+        // Shift by k so (p + max offset) < 2^127 and the squares fit in uint256.
+        uint256 top = p + (lowOff > upOff ? lowOff : upOff);
+        uint256 k;
+        while ((top >> k) >= (uint256(1) << 127)) k++;
+        p >>= k;
+        lowOff >>= k;
+        upOff >>= k;
+
+        int256 tLo = MIN_TICK;
+        if (p > lowOff) tLo = _tickOf(Math.sqrt(p * p - lowOff * lowOff) << k);
+        int256 tHi = _tickOf(Math.sqrt(p * p + upOff * upOff) << k);
+
+        if (a.baseToken == 1) (tLo, tHi) = (-tHi, -tLo);
+
+        loE = _floor(tLo, s);
+        hiE = _ceil(tHi, s);
+        if (loE < MIN_TICK) loE = minU;
+        if (hiE > MAX_TICK) hiE = maxU;
+        if (hiE == loE) hiE += s;
+    }
+
+    function _tickOf(uint256 sqrtRatio) private pure returns (int256) {
+        if (sqrtRatio < TickMath.MIN_SQRT_RATIO) sqrtRatio = TickMath.MIN_SQRT_RATIO;
+        if (sqrtRatio >= TickMath.MAX_SQRT_RATIO) sqrtRatio = TickMath.MAX_SQRT_RATIO - 1;
+        return TickMath.getTickAtSqrtRatio(uint160(sqrtRatio));
+    }
+
+    function _floor(int256 x, int256 s) private pure returns (int256) {
+        int256 r = (x / s) * s;
+        return r > x ? r - s : r;
+    }
+
+    function _ceil(int256 x, int256 s) private pure returns (int256) {
+        int256 r = (x / s) * s;
+        return r < x ? r + s : r;
+    }
+}
