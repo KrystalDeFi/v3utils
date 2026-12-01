@@ -91,6 +91,10 @@ interface IRouterErrors {
     // ---- price enforcement
     /// @dev The pool cannot serve a 60 s TWAP (history too short, no oracle plugin, or no pool).
     error TwapUnavailable(address pool);
+    /// @dev `executeAutomation` with no `PriceGuard` set.
+    error NoPriceGuard();
+    /// @dev A recurring rebalance that ran less than its `timeBuffer` (at most 12 h) after the chain's last run.
+    error TooSoon();
     /// @dev A token amount above `type(uint128).max`, which a TWAP quote cannot take.
     error AmountTooLarge();
 

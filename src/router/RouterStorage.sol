@@ -43,6 +43,10 @@ library RouterStorage {
         // ---- per-call flow state (appended)
         /// @dev The tokenId an `adjustRange` flow minted under `executeAutomation`; the router reads it, then clears it.
         uint256 mintedTokenId;
+        /// @dev What the flow earned under `executeAutomation` (trading fees collected, farm emissions paid), reported
+        /// through `FlowReport`; the router passes both to the price guard, then deletes them.
+        address[] earnedTokens;
+        uint256[] earnedAmounts;
     }
 
     function layout() internal pure returns (Layout storage l) {

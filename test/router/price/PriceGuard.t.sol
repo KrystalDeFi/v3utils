@@ -163,6 +163,14 @@ contract PriceGuardTest is OrderV6Builder {
         _snap(r, o);
     }
 
+    /// @dev A recurring rebalance's order names the chain's root; the target may be a descendant (router lineage).
+    function test_snapshot_orderOnAncestorToken_ok() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        o.tokenId = r.tokenId + 1000;
+        _snap(r, o);
+    }
+
     function test_snapshot_refLengthMismatch_reverts() public {
         GuardRequest memory r = _req();
         OrderV6 memory o = _withPriceRef(_exit(), address(0x1), nfpm, address(token0), 3000, 60);

@@ -17,6 +17,7 @@ import {
 import {OrderV6} from "../../src/router/order/OrderV6.sol";
 import {OrderV6Builder} from "./order/OrderV6Builder.sol";
 import {MockOrderValidator} from "./mocks/MockOrderValidator.sol";
+import {MockPriceGuard} from "./mocks/MockPriceGuard.sol";
 import {CoreHarness, MockGauge, MockCustodyFarm} from "./mocks/CoreHarness.sol";
 import {MockSwapRouter} from "./mocks/MockSwapRouter.sol";
 import {
@@ -94,6 +95,7 @@ contract CoreBaseTest is Test, OrderV6Builder {
         }
         r.setAutoSelector(uint8(AutoAction.AUTO_ADJUST), CoreHarness.adjustRange.selector);
         r.setOrderValidator(address(new MockOrderValidator()));
+        r.setPriceGuard(address(new MockPriceGuard()));
         vm.stopPrank();
     }
 

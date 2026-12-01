@@ -17,6 +17,7 @@ contract AeroGaugeFarmTest is AeroFarmBase {
         _setUpAero(false);
         harness = new CoreHarness();
         _registerModule(CoreHarness.delegateTo.selector, address(harness));
+        _registerModule(CoreHarness.delegateReporting.selector, address(harness));
     }
 
     /// @dev Runs `data` on the farm as the router (msg.sender of the flow is this test).
@@ -28,6 +29,12 @@ contract AeroGaugeFarmTest is AeroFarmBase {
     /// @dev `_farmCall` without decoding, for a `vm.expectRevert`ed call (which returns no data).
     function _farmCallReverting(bytes memory data) internal {
         router.execute(abi.encodeCall(CoreHarness.delegateTo, (address(farm), data)));
+    }
+
+    /// @dev `_farmCall` as under `executeAutomation`: returns what the farm reported as flow earnings.
+    function _farmReports(bytes memory data) internal returns (address[] memory tokens, uint256[] memory amounts) {
+        bytes memory ret = router.execute(abi.encodeCall(CoreHarness.delegateReporting, (address(farm), data)));
+        return abi.decode(ret, (address[], uint256[]));
     }
 
     function _bool(bytes memory data) internal returns (bool) {
@@ -166,5 +173,49 @@ contract AeroGaugeFarmTest is AeroFarmBase {
         assertFalse(_bool(abi.encodeCall(IFarm.isStakedBy, (NFPM, tokenId, staker))), "no longer staked");
         _farmCall(abi.encodeCall(IFarm.stake, (NFPM, tokenId, staker)));
         _assertStaked(GAUGE_A, staker, tokenId);
+    }
+
+    /// @dev Without `approveForClaim` the gauge pays the stake's emissions to the account on `withdrawFrom`; the farm
+    /// reports that rise as flow earnings.
+    function test_unstake_reportsEmissionsPaidToAccount() public {
+        _approveGauge(staker, GAUGE_A, false);
+        uint256 tokenId = _stakedA();
+        uint256 owed = _earned(GAUGE_A, staker, tokenId);
+        assertGt(owed, 0, "no emissions accrued");
+        uint256 before = _bal(AERO, staker);
+        (address[] memory tokens, uint256[] memory amounts) =
+            _farmReports(abi.encodeCall(IFarm.unstake, (NFPM, tokenId, staker)));
+        uint256 paid = _bal(AERO, staker) - before;
+        assertGt(paid, 0, "account not paid");
+        assertEq(tokens.length, 1);
+        assertEq(tokens[0], AERO);
+        assertEq(amounts[0], paid, "reported the account's rise");
+        assertEq(_bal(AERO, address(router)), 0, "router paid nothing");
+    }
+
+    /// @dev With `approveForClaim` the emissions go to the router instead; reported once, as the router's rise.
+    function test_unstake_reportsEmissionsPaidToRouter() public {
+        _approveGauge(staker, GAUGE_A, true);
+        uint256 tokenId = _stakedA();
+        uint256 owed = _earned(GAUGE_A, staker, tokenId);
+        assertGt(owed, 0, "no emissions accrued");
+        (address[] memory tokens, uint256[] memory amounts) =
+            _farmReports(abi.encodeCall(IFarm.unstake, (NFPM, tokenId, staker)));
+        uint256 paid = _bal(AERO, address(router));
+        assertGt(paid, 0, "router not paid");
+        assertEq(tokens.length, 1);
+        assertEq(tokens[0], AERO);
+        assertEq(amounts[0], paid, "reported the router's rise");
+    }
+
+    function test_claim_reportsAmount() public {
+        _approveGauge(staker, GAUGE_A, true);
+        uint256 tokenId = _stakedA();
+        (address[] memory tokens, uint256[] memory amounts) =
+            _farmReports(abi.encodeCall(IFarm.claim, (NFPM, tokenId, staker)));
+        assertEq(tokens.length, 1);
+        assertEq(tokens[0], AERO);
+        assertEq(amounts[0], _bal(AERO, address(router)));
+        assertGt(amounts[0], 0);
     }
 }

@@ -15,6 +15,8 @@ import {Position, PoolKey, PositionView} from "../../src/router/RouterTypes.sol"
 import {OrderV6, OrderHashV6} from "../../src/router/order/OrderV6.sol";
 import {OrderV6Builder} from "./order/OrderV6Builder.sol";
 import {MockOrderValidator} from "./mocks/MockOrderValidator.sol";
+import {MockPriceGuard} from "./mocks/MockPriceGuard.sol";
+import {IPriceGuard} from "../../src/router/interfaces/IPriceGuard.sol";
 import {
     MockModule,
     MockFarm,
@@ -41,8 +43,12 @@ contract RouterTest is Test, OrderV6Builder {
     event PositionLinked(
         address indexed account, address indexed nfpm, uint256 oldTokenId, uint256 newTokenId, uint256 root, uint32 seq
     );
+    event PriceGuardSet(address guard);
+    event TwapWarming(address indexed account, bytes32 indexed digest, address pool);
+    event ValueChecked(address indexed account, bytes32 indexed digest, uint256 valueIn, uint256 valueOut);
 
     V3UtilsRouter router;
+    MockPriceGuard guard;
     MockModule module;
     MockNfpm nfpm;
     MockOrderValidator validator;
@@ -69,10 +75,16 @@ contract RouterTest is Test, OrderV6Builder {
         module = new MockModule();
         nfpm = new MockNfpm();
         validator = new MockOrderValidator();
+        guard = new MockPriceGuard();
         vm.startPrank(admin);
         router.setOrderValidator(address(validator));
+        router.setPriceGuard(address(guard));
         router.setModule(MockModule.setView.selector, address(module));
         router.setModule(MockModule.setMint.selector, address(module));
+        router.setModule(MockModule.setReady.selector, address(module));
+        router.setModule(MockModule.setEarn.selector, address(module));
+        router.setModule(MockModule.earn.selector, address(module));
+        router.setModule(MockModule.earnedLengths.selector, address(module));
         vm.stopPrank();
         _setView(_view(), 79228162514264337593543950336, 7, 10);
     }
@@ -1341,5 +1353,254 @@ contract RouterTest is Test, OrderV6Builder {
         (uint256 root, uint32 seq) = _lin(address(this), R + 1);
         assertEq(root, R + 1);
         assertEq(seq, 0);
+    }
+
+    // ------------------------------------------------------------------ price enforcement
+
+    function _recurring(uint64 timeBuffer) internal view returns (OrderV6 memory o) {
+        o = _rebalanceOrder(address(nfpm), TOKEN_ID, true);
+        o.config.rebalanceConfig.rebalanceCondition.timeBuffer = timeBuffer;
+    }
+
+    function _setReady(bool ready) internal {
+        router.execute(abi.encodeCall(MockModule.setReady, (ready)));
+    }
+
+    function _earnedLengths() internal returns (uint256 n, uint256 m) {
+        (n, m) = abi.decode(router.execute(abi.encodeCall(MockModule.earnedLengths, ())), (uint256, uint256));
+    }
+
+    function test_auto_warming_returnsWithoutFlow() public {
+        _readyAuto();
+        _setReady(false);
+        OrderV6 memory o = _rebalanceOrder(address(nfpm), TOKEN_ID, false);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        bytes32 digest = router.hashOrder(order);
+        vm.expectEmit(address(router));
+        emit TwapWarming(alice, digest, address(0xBEEF));
+        bytes memory ret = _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        assertEq(ret.length, 0, "no flow result");
+    }
+
+    function test_auto_warming_emitsPerPool() public {
+        _readyAuto();
+        _setReady(false);
+        OrderV6 memory o = _withPriceRef(
+            _rebalanceOrder(address(nfpm), TOKEN_ID, true), address(0xA1), address(nfpm), address(0xC3), 500, 10
+        );
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        bytes32 digest = router.hashOrder(order);
+        vm.expectEmit(address(router));
+        emit TwapWarming(alice, digest, address(0xBEEF));
+        vm.expectEmit(address(router));
+        emit TwapWarming(alice, digest, address(0xBEEF));
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+    }
+
+    function test_auto_warming_writesNothing() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        nfpm.setOwner(R + 1, alice);
+        OrderV6 memory o = _recurring(600);
+        o.tokenId = R;
+        _setViewFor(R, _view(), 79228162514264337593543950336, 7, 10);
+        router.execute(abi.encodeCall(MockModule.setMint, (R + 1)));
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        bytes32 digest = router.hashOrder(order);
+        _setReady(false);
+        vm.prank(operator);
+        router.executeAutomation(alice, address(nfpm), R, uint8(AutoAction.AUTO_ADJUST), aData, order, sig);
+        assertFalse(router.isOrderUsed(alice, digest));
+        assertEq(router.lastRunAt(alice, address(nfpm), R), 0, "lastRunAt");
+        (uint256 root, uint32 seq) = _lin(alice, R + 1);
+        assertEq(root, R + 1, "no link");
+        assertEq(seq, 0);
+        // the supersede record is unset too: an older order of the same type still runs once ready
+        _setReady(true);
+        vm.prank(operator);
+        router.executeAutomation(alice, address(nfpm), R, uint8(AutoAction.AUTO_ADJUST), aData, order, sig);
+        assertGt(router.lastRunAt(alice, address(nfpm), R), 0);
+        (root, seq) = _lin(alice, R + 1);
+        assertEq(seq, 1, "linked after the real run");
+    }
+
+    function test_auto_warming_oneShotStaysUnused() public {
+        _readyAuto();
+        _setReady(false);
+        OrderV6 memory o = _exitOrder(address(nfpm), TOKEN_ID, address(0), true);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        bytes32 digest = router.hashOrder(order);
+        _auto(alice, AutoAction.AUTO_EXIT, order, sig);
+        assertFalse(router.isOrderUsed(alice, digest));
+        _setReady(true);
+        _auto(alice, AutoAction.AUTO_EXIT, order, sig);
+        assertTrue(router.isOrderUsed(alice, digest));
+    }
+
+    function test_auto_noPriceGuard_reverts() public {
+        _readyAuto();
+        vm.prank(admin);
+        router.setPriceGuard(address(0));
+        vm.expectRevert(IRouterErrors.NoPriceGuard.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
+    function test_auto_guardRevertBubbles() public {
+        _readyAuto();
+        bytes memory err = abi.encodeWithSelector(IPriceGuard.PriceDeviation.selector, address(0x77));
+        guard.setSnapshotRevert(err);
+        vm.expectRevert(err);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        guard.setSnapshotRevert("");
+        bytes memory err2 = abi.encodeWithSelector(IPriceGuard.ValueLoss.selector, 10, 5);
+        guard.setCheckRevert(err2);
+        vm.expectRevert(err2);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        // and a reverted run leaves nothing behind
+        assertEq(router.lastRunAt(alice, address(nfpm), TOKEN_ID), 0);
+        guard.setCheckRevert("");
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
+    function test_auto_spacing_tooSoonReverts() public {
+        _readyAuto();
+        OrderV6 memory o = _recurring(600);
+        uint256 t0 = block.timestamp;
+        _run(o, AutoAction.AUTO_ADJUST);
+        assertEq(router.lastRunAt(alice, address(nfpm), TOKEN_ID), t0);
+        vm.warp(t0 + 599);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(IRouterErrors.TooSoon.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        vm.warp(t0 + 600);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        assertEq(router.lastRunAt(alice, address(nfpm), TOKEN_ID), t0 + 600);
+    }
+
+    function test_auto_spacing_clampedAt12h() public {
+        _readyAuto();
+        OrderV6 memory o = _recurring(100 days);
+        uint256 t0 = block.timestamp;
+        _run(o, AutoAction.AUTO_ADJUST);
+        vm.warp(t0 + 12 hours - 1);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(IRouterErrors.TooSoon.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        vm.warp(t0 + 12 hours);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+    }
+
+    function test_auto_spacing_zeroBuffer_unspaced() public {
+        _readyAuto();
+        OrderV6 memory o = _recurring(0);
+        _run(o, AutoAction.AUTO_ADJUST);
+        _run(o, AutoAction.AUTO_ADJUST);
+        assertEq(router.lastRunAt(alice, address(nfpm), TOKEN_ID), block.timestamp);
+    }
+
+    function test_auto_spacing_sharedByMintedChild() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        nfpm.setOwner(R + 1, alice);
+        OrderV6 memory o = _recurring(600);
+        o.tokenId = R;
+        _runOn(alice, aliceKey, R, o, AutoAction.AUTO_ADJUST, R + 1);
+        nextRevert = IRouterErrors.TooSoon.selector;
+        _runOn(alice, aliceKey, R + 1, o, AutoAction.AUTO_ADJUST, 0);
+        vm.warp(block.timestamp + 600);
+        _runOn(alice, aliceKey, R + 1, o, AutoAction.AUTO_ADJUST, 0);
+        assertEq(router.lastRunAt(alice, address(nfpm), R), block.timestamp);
+    }
+
+    function test_auto_spacing_onlyRecurringRebalance() public {
+        _readyAuto();
+        OrderV6 memory c = _compoundOrder(address(nfpm), TOKEN_ID);
+        _run(c, AutoAction.AUTO_COMPOUND);
+        _run(c, AutoAction.AUTO_COMPOUND);
+        OrderV6 memory h = _harvestOrder(address(nfpm), TOKEN_ID, address(0), true);
+        _run(h, AutoAction.AUTO_HARVEST);
+        _run(h, AutoAction.AUTO_HARVEST);
+        // a one-shot rebalance's timeBuffer is its trigger delay, not a spacing
+        OrderV6 memory one = _rebalanceOrder(address(nfpm), TOKEN_ID, false);
+        one.config.rebalanceConfig.rebalanceCondition.timeBuffer = 600;
+        _run(one, AutoAction.AUTO_ADJUST);
+        assertEq(router.lastRunAt(alice, address(nfpm), TOKEN_ID), 0, "only recurring rebalances record");
+    }
+
+    function test_auto_earningsPassedAndCleared() public {
+        _readyAuto();
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(0xA1);
+        tokens[1] = address(0xB2);
+        uint256[] memory amounts = new uint256[](2);
+        amounts[0] = 11;
+        amounts[1] = 22;
+        router.execute(abi.encodeCall(MockModule.setEarn, (tokens[0], 11, tokens[1], 22)));
+        guard.expectCheck(R, tokens, amounts);
+        router.execute(abi.encodeCall(MockModule.setMint, (R)));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig); // reverts Mismatch unless check saw them and the mint
+        (uint256 n, uint256 m) = _earnedLengths();
+        assertEq(n, 0);
+        assertEq(m, 0);
+    }
+
+    function test_auto_zeroEarningsNotRecorded() public {
+        _readyAuto();
+        address[] memory none = new address[](0);
+        uint256[] memory zero = new uint256[](0);
+        router.execute(abi.encodeCall(MockModule.setEarn, (address(0xA1), 0, address(0xB2), 0)));
+        guard.expectCheck(0, none, zero);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
+    function test_execute_reportsNothing() public {
+        _readyAuto();
+        router.execute(abi.encodeCall(MockModule.earn, (address(0xA1), 5)));
+        (uint256 n, uint256 m) = _earnedLengths();
+        assertEq(n, 0);
+        assertEq(m, 0);
+    }
+
+    function test_setPriceGuard_lockedAndCodeChecks() public {
+        address g2 = address(new MockPriceGuard());
+        bytes32 adminRole = router.ADMIN_ROLE();
+        vm.prank(alice);
+        vm.expectRevert(_missingRole(alice, adminRole));
+        router.setPriceGuard(g2);
+
+        vm.startPrank(admin);
+        vm.expectRevert(IRouterErrors.InvalidTarget.selector);
+        router.setPriceGuard(makeAddr("routerNoCodeGuard"));
+        vm.expectEmit(address(router));
+        emit PriceGuardSet(g2);
+        router.setPriceGuard(g2);
+        assertEq(router.priceGuard(), g2);
+        router.setPriceGuard(address(0));
+        assertEq(router.priceGuard(), address(0));
+        router.setPriceGuard(address(guard));
+        router.lock();
+        vm.expectRevert(IRouterErrors.Locked.selector);
+        router.setPriceGuard(g2);
+        vm.stopPrank();
+        assertEq(router.priceGuard(), address(guard));
+    }
+
+    function test_auto_emitsValueChecked() public {
+        _readyAuto();
+        guard.setValues(777, 770);
+        bytes32 digest = router.hashOrder(aOrder);
+        vm.expectEmit(address(router));
+        emit ValueChecked(alice, digest, 777, 770);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
+    function test_auto_priceRefUnsupportedNfpm_reverts() public {
+        _readyAuto();
+        OrderV6 memory o = _withPriceRef(
+            _rebalanceOrder(address(nfpm), TOKEN_ID, true), address(0xA1), address(0xDEAD), address(0xC3), 500, 10
+        );
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(IRouterErrors.UnsupportedNfpm.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
     }
 }

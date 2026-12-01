@@ -17,6 +17,7 @@ import {IOrderValidator} from "./interfaces/IOrderValidator.sol";
 import {RouterStorage} from "./RouterStorage.sol";
 import {IRouterErrors} from "./IRouterErrors.sol";
 import {IFarm} from "./interfaces/IFarm.sol";
+import {AutomationPrice} from "./price/AutomationPrice.sol";
 
 /// @notice Fixed (non-upgradeable) entry point for every v3-style position, staked or not; it is the address users
 /// approve on NFPMs and farms. Flows run in modules chosen by selector, by DELEGATECALL, through two entry points:
@@ -44,6 +45,11 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     bool private _initialized;
 
+    /// @dev The stateless `PriceGuard` `executeAutomation` staticcalls; zero stops automation.
+    address private _priceGuard;
+    /// @dev keccak256(abi.encode(account, nfpm, root)) -> time of the last recurring rebalance on that chain.
+    mapping(bytes32 => uint64) private _lastRunAt;
+
     event ModuleSet(bytes4 indexed selector, address module);
     event AdapterSet(address indexed nfpm, address adapter);
     event FarmSet(address indexed nfpm, address farm);
@@ -52,6 +58,8 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     event FeeTakerSet(address feeTaker);
     event NativeConfigSet(address weth, uint8 nativeMode, uint256 nativeScale);
     event MaxFeeSet(FeeType feeType, uint64 maxFeeX64);
+    event PriceGuardSet(address guard);
+    event ValueChecked(address indexed account, bytes32 indexed digest, uint256 valueIn, uint256 valueOut);
     event LockedForever();
     event CancelOrder(address user, bytes32 hash, bytes signature);
 
@@ -122,11 +130,52 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         bytes calldata signature
     ) external onlyRole(OPERATOR_ROLE) nonReentrant whenNotPaused returns (bytes memory ret) {
         bool staked = _checkHolder(account, nfpm, tokenId);
-        bytes32 digest = _authorize(account, nfpm, tokenId, order, signature);
+        AutomationPrice.Run memory run;
+        run.digest = _authorize(account, nfpm, tokenId, order, signature);
         _validate(nfpm, tokenId, staked, action, actionData, order);
+        if (!_prepare(run, account, nfpm, tokenId, order)) return ""; // warming: nothing written, nothing run
+        run.pre = AutomationPrice.snapshot(_priceGuard, run.req, order);
         ret = _runFlow(account, nfpm, tokenId, action, actionData);
-        _finish(account, nfpm, tokenId, action, order, digest);
-        emit OrderExecuted(account, digest, nfpm, tokenId, action);
+        _settle(run, account, nfpm, tokenId, action, order);
+        emit OrderExecuted(account, run.digest, nfpm, tokenId, action);
+    }
+
+    /// @dev Warms the oracle history of every pool the run is priced on (`TwapWarming` per pool not ready: then
+    /// returns false), builds the guard request and refuses a recurring rebalance that ran less than its `timeBuffer`
+    /// (at most 12 h) ago on the same position chain. Reads only; the first write comes after the flow.
+    function _prepare(
+        AutomationPrice.Run memory run,
+        address account,
+        address nfpm,
+        uint256 tokenId,
+        bytes calldata order
+    ) private returns (bool go) {
+        run.last = _lastRunAt[_spacingKey(account, nfpm, tokenId)];
+        (go, run.req, run.recurring) = AutomationPrice.prepare(account, nfpm, tokenId, order, run);
+    }
+
+    /// @dev After the flow: the guard's value check (reads `mintedTokenId`, so before `_finish` clears it), the
+    /// spacing record, then the order bookkeeping.
+    function _settle(
+        AutomationPrice.Run memory run,
+        address account,
+        address nfpm,
+        uint256 tokenId,
+        uint8 action,
+        bytes calldata order
+    ) private {
+        (uint256 valueIn, uint256 valueOut) = AutomationPrice.check(_priceGuard, run.req, order, run.pre);
+        // truncation is safe: a timestamp fits 64 bits for the life of the chain
+        // forge-lint: disable-next-line(unsafe-typecast)
+        if (run.recurring) _lastRunAt[_spacingKey(account, nfpm, tokenId)] = uint64(block.timestamp);
+        _finish(account, nfpm, tokenId, action, order, run.digest);
+        emit ValueChecked(account, run.digest, valueIn, valueOut);
+    }
+
+    /// @dev A recurring rebalance's spacing is shared by every position of its chain: keyed on the chain's root.
+    function _spacingKey(address account, address nfpm, uint256 tokenId) private view returns (bytes32) {
+        (uint256 root,) = _lineage(account, nfpm, tokenId);
+        return keccak256(abi.encode(account, nfpm, root));
     }
 
     /// @dev Records the automation target, delegatecalls the flow mapped to `action` and clears the record.
@@ -190,6 +239,14 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         _checkTarget(validator_);
         _orderValidator = validator_;
         emit OrderValidatorSet(validator_);
+    }
+
+    /// @notice Sets the `PriceGuard` that `executeAutomation` staticcalls; `address(0)` unsets it (and so stops
+    /// automation).
+    function setPriceGuard(address guard_) external onlyRole(ADMIN_ROLE) {
+        _checkTarget(guard_);
+        _priceGuard = guard_;
+        emit PriceGuardSet(guard_);
     }
 
     // ---------------------------------------------------------------- config
@@ -281,6 +338,15 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     function maxFeeX64(FeeType feeType) external view returns (uint64) {
         return RouterStorage.layout().maxFeeX64[uint8(feeType)];
+    }
+
+    function priceGuard() external view returns (address) {
+        return _priceGuard;
+    }
+
+    /// @notice When the last recurring rebalance ran on `root`'s position chain for `account` (0: never).
+    function lastRunAt(address account, address nfpm, uint256 root) external view returns (uint64) {
+        return _lastRunAt[keccak256(abi.encode(account, nfpm, root))];
     }
 
     function weth() external view returns (address) {

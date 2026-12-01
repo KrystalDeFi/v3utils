@@ -44,8 +44,10 @@ contract PriceGuard is IPriceGuard {
 
     function snapshot(GuardRequest calldata r, bytes calldata order) external view override returns (bytes memory) {
         OrderV6 memory o = abi.decode(order, (OrderV6));
+        // `o.tokenId` is not compared with `r.tokenId`: a recurring rebalance's order names the chain's root, and the
+        // router has already checked that the target is the root or one of its descendants (lineage)
         if (
-            o.nfpmAddress != r.nfpm || o.tokenId != r.tokenId || o.priceRefs.length != r.refPools.length
+            o.nfpmAddress != r.nfpm || o.priceRefs.length != r.refPools.length
                 || o.priceRefs.length != r.refAdapters.length
         ) revert GuardMismatch();
 

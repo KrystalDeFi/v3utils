@@ -6,6 +6,7 @@ import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {PoolKey, Position} from "../../../src/router/RouterTypes.sol";
 import {RouterStorage} from "../../../src/router/RouterStorage.sol";
+import {FlowReport} from "../../../src/router/base/FlowReport.sol";
 
 /// @dev Module stand-in, delegatecalled by the router.
 contract MockModule {
@@ -57,6 +58,11 @@ contract MockModule {
         uint256 tokenId;
         bytes32 keyHash;
         uint256 mintNext;
+        bool cold;
+        address earnToken0;
+        uint256 earnAmount0;
+        address earnToken1;
+        uint256 earnAmount1;
     }
 
     function _view() private pure returns (ViewStore storage v) {
@@ -84,6 +90,34 @@ contract MockModule {
         _view().mintNext = newTokenId;
     }
 
+    /// @dev Whether `ensureObservations` reports the TWAP served (default: yes).
+    function setReady(bool ready) external {
+        _view().cold = !ready;
+    }
+
+    /// @dev Two earnings the flow fallback reports, as a real flow does through `FlowReport`.
+    function setEarn(address token0, uint256 amount0, address token1, uint256 amount1) external {
+        ViewStore storage v = _view();
+        v.earnToken0 = token0;
+        v.earnAmount0 = amount0;
+        v.earnToken1 = token1;
+        v.earnAmount1 = amount1;
+    }
+
+    /// @dev Reports one earning directly (to show a user `execute` records nothing).
+    function earn(address token, uint256 amount) external {
+        FlowReport.earned(token, amount);
+    }
+
+    function earnedLengths() external view returns (uint256, uint256) {
+        RouterStorage.Layout storage s = RouterStorage.layout();
+        return (s.earnedTokens.length, s.earnedAmounts.length);
+    }
+
+    function ensureObservations(address, PoolKey calldata) external payable returns (address, bool) {
+        return (address(0xBEEF), !_view().cold);
+    }
+
     function position(address, uint256 tokenId) external view returns (Position memory) {
         ViewStore storage v = _view();
         if (tokenId != v.tokenId) revert WrongView();
@@ -102,6 +136,9 @@ contract MockModule {
         RouterStorage.Layout storage s = RouterStorage.layout();
         s.expectedNft = keccak256(data);
         s.mintedTokenId = _view().mintNext; // unconditional, so the router's own clearing is what tests observe
+        ViewStore storage v = _view();
+        FlowReport.earned(v.earnToken0, v.earnAmount0);
+        FlowReport.earned(v.earnToken1, v.earnAmount1);
         return abi.encode(s.automationAccount, s.automationTarget, data);
     }
 }

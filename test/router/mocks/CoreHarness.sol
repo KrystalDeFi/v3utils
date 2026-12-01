@@ -5,6 +5,7 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {CoreBase} from "../../../src/router/base/CoreBase.sol";
+import {RouterStorage} from "../../../src/router/RouterStorage.sol";
 import {FeeType, InputTokenParams, SwapParams, AdjustRangeParams} from "../../../src/router/RouterTypes.sol";
 
 /// @dev Exposes CoreBase's internals as module functions; registered behind a real router with `setModule` and
@@ -98,6 +99,23 @@ contract CoreHarness is CoreBase {
 
     function delegateTo(address target, bytes calldata data) external onlyDelegateCall returns (bytes memory) {
         return _delegate(target, data);
+    }
+
+    /// @dev `delegateTo` as under `executeAutomation` (an automation account is recorded), returning what the target
+    /// reported through `FlowReport`; the report arrays are cleared after, as the router does.
+    function delegateReporting(address target, bytes calldata data)
+        external
+        onlyDelegateCall
+        returns (address[] memory tokens, uint256[] memory amounts)
+    {
+        RouterStorage.Layout storage s = RouterStorage.layout();
+        s.automationAccount = address(1);
+        _delegate(target, data);
+        s.automationAccount = address(0);
+        tokens = s.earnedTokens;
+        amounts = s.earnedAmounts;
+        delete s.earnedTokens;
+        delete s.earnedAmounts;
     }
 }
 

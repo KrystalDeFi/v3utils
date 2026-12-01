@@ -21,9 +21,9 @@ import {IFarm} from "../../src/router/interfaces/IFarm.sol";
 contract SelectorsTest is Test {
     uint256 internal constant MAX_SIZE = 24_576;
 
-    /// @dev The router's external selectors, listed by hand from its ABI (49 entries, as `forge inspect V3UtilsRouter methodIdentifiers` lists them).
+    /// @dev The router's external selectors, listed by hand from its ABI (53 entries, as `forge inspect V3UtilsRouter methodIdentifiers` lists them).
     function _routerSelectors() internal pure returns (bytes4[] memory s) {
-        s = new bytes4[](49);
+        s = new bytes4[](53);
         uint256 i;
         s[i++] = V3UtilsRouter.execute.selector;
         s[i++] = V3UtilsRouter.executeAutomation.selector;
@@ -56,6 +56,9 @@ contract SelectorsTest is Test {
         s[i++] = V3UtilsRouter.nativeScale.selector;
         s[i++] = V3UtilsRouter.onERC721Received.selector;
         s[i++] = V3UtilsRouter.setOrderValidator.selector;
+        s[i++] = V3UtilsRouter.setPriceGuard.selector;
+        s[i++] = V3UtilsRouter.priceGuard.selector;
+        s[i++] = V3UtilsRouter.lastRunAt.selector;
         // inherited from OrderAuth: not reachable as a member of the router type
         s[i++] = bytes4(keccak256("hashOrder(bytes)"));
         s[i++] = bytes4(keccak256("isOrderCancelled(address,bytes32)"));
@@ -63,6 +66,7 @@ contract SelectorsTest is Test {
         s[i++] = bytes4(keccak256("minNonce(address)"));
         s[i++] = bytes4(keccak256("invalidateNonces(uint256)"));
         s[i++] = bytes4(keccak256("orderValidator()"));
+        s[i++] = bytes4(keccak256("lineage(address,address,uint256)"));
         s[i++] = bytes4(keccak256("DOMAIN_SEPARATOR()"));
         s[i++] = bytes4(keccak256("ADMIN_ROLE()"));
         s[i++] = bytes4(keccak256("OPERATOR_ROLE()"));

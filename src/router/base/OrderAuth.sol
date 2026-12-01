@@ -109,7 +109,7 @@ abstract contract OrderAuth is IRouterErrors {
         emit PositionLinked(account, nfpm, tokenId, minted, root, seq);
     }
 
-    function _lineage(address account, address nfpm, uint256 tokenId) private view returns (uint256 root, uint32 seq) {
+    function _lineage(address account, address nfpm, uint256 tokenId) internal view returns (uint256 root, uint32 seq) {
         Link storage l = _link[_linkKey(account, nfpm, tokenId)];
         if (l.seq == 0) return (tokenId, 0);
         return (l.root, l.seq);

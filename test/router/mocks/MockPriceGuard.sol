@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: BUSL-1.1
+pragma solidity ^0.8.0;
+pragma abicoder v2;
+
+import {GuardRequest} from "../../../src/router/interfaces/IPriceGuard.sol";
+
+/// @notice Price guard stand-in for router unit tests. The router calls it by `staticcall`, so it cannot record what
+/// it receives; a test arms an expectation (`expectCheck`) and `check` reverts `Mismatch` when the call differs.
+/// `snapshot` returns a value that embeds the request and order hashes, and `check` rejects a different pair with
+/// `GuardMismatch`, as the real guard does. Either call can be told to revert with given data.
+contract MockPriceGuard {
+    error Mismatch(string field);
+    error GuardMismatch();
+
+    bytes public snapshotRevert;
+    bytes public checkRevert;
+    uint256 public valueIn = 1000;
+    uint256 public valueOut = 990;
+    bool public armed;
+    uint256 public expMinted;
+    bytes32 public expTokensHash;
+    bytes32 public expAmountsHash;
+
+    function setSnapshotRevert(bytes calldata data) external {
+        snapshotRevert = data;
+    }
+
+    function setCheckRevert(bytes calldata data) external {
+        checkRevert = data;
+    }
+
+    function setValues(uint256 valueIn_, uint256 valueOut_) external {
+        valueIn = valueIn_;
+        valueOut = valueOut_;
+    }
+
+    function expectCheck(uint256 minted, address[] calldata tokens, uint256[] calldata amounts) external {
+        armed = true;
+        expMinted = minted;
+        expTokensHash = keccak256(abi.encode(tokens));
+        expAmountsHash = keccak256(abi.encode(amounts));
+    }
+
+    function snapshot(GuardRequest calldata r, bytes calldata order) external view returns (bytes memory) {
+        _bubble(snapshotRevert);
+        return abi.encode(keccak256(abi.encode(r)), keccak256(order));
+    }
+
+    function check(
+        GuardRequest calldata r,
+        bytes calldata order,
+        bytes calldata pre,
+        uint256 mintedTokenId,
+        address[] calldata earnedTokens,
+        uint256[] calldata earnedAmounts
+    ) external view returns (uint256, uint256) {
+        _bubble(checkRevert);
+        if (keccak256(pre) != keccak256(abi.encode(keccak256(abi.encode(r)), keccak256(order)))) {
+            revert GuardMismatch();
+        }
+        if (armed) {
+            if (mintedTokenId != expMinted) revert Mismatch("minted");
+            if (keccak256(abi.encode(earnedTokens)) != expTokensHash) revert Mismatch("tokens");
+            if (keccak256(abi.encode(earnedAmounts)) != expAmountsHash) revert Mismatch("amounts");
+        }
+        return (valueIn, valueOut);
+    }
+
+    function _bubble(bytes memory data) private pure {
+        if (data.length == 0) return;
+        assembly {
+            revert(add(data, 32), mload(data))
+        }
+    }
+}

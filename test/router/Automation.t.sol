@@ -7,6 +7,7 @@ import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "v3-periphery/interfaces/INonfungiblePositionManager.sol";
 import {OrderV6} from "../../src/router/order/OrderV6.sol";
 import {OrderValidator} from "../../src/router/validator/OrderValidator.sol";
+import {PriceGuard} from "../../src/router/price/PriceGuard.sol";
 import {IOrderValidator} from "../../src/router/interfaces/IOrderValidator.sol";
 import {OrderV6Builder} from "./order/OrderV6Builder.sol";
 import {RouterStorage} from "../../src/router/RouterStorage.sol";
@@ -32,11 +33,14 @@ import {AeroFarmBase, ITestGauge} from "./farms/AeroFarmBase.sol";
 abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
     uint64 internal constant MAX_PLATFORM_FEE_X64 = 18446744073709551; // 0.1% of 2^64
 
-    /// @dev Registers the real validator, as deployed.
+    /// @dev Registers the real validator and price guard, as deployed.
     function _setValidator() internal {
         address validator = address(new OrderValidator(MAX_PLATFORM_FEE_X64));
-        vm.prank(routerAdmin);
+        address guard = address(new PriceGuard(200, 922337203685477580)); // 200 ticks, 5%
+        vm.startPrank(routerAdmin);
         router.setOrderValidator(validator);
+        router.setPriceGuard(guard);
+        vm.stopPrank();
     }
 
     /// @dev A recurring rebalance order, for tests that fail before the validator runs.
@@ -385,9 +389,10 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         return _tokens3(WETH, USDC_BASE, AERO);
     }
 
-    /// @dev Prices AERO against WETH so the validator lets the reward be swapped or paid out.
+    /// @dev Prices AERO against WETH (the pool with tickSpacing 200) so the validator lets the reward be swapped or paid
+    /// out; the router warms and the guard prices that pool's TWAP.
     function _rewardRef(OrderV6 memory o, address nfpm) internal view override returns (OrderV6 memory) {
-        return _withPriceRef(o, AERO, nfpm, WETH, 0, TS_A);
+        return _withPriceRef(o, AERO, nfpm, WETH, 0, 200);
     }
 
     function _run(uint256 tokenId, AutoAction action, bytes memory data) internal returns (bytes memory) {
