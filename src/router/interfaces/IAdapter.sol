@@ -15,6 +15,12 @@ interface IAdapter {
     /// @notice The pool `key` resolves to on `nfpm`'s factory.
     function pool(address nfpm, PoolKey calldata key) external payable returns (address);
 
+    /// @notice The current `(sqrtPriceX96, tick, tickSpacing)` of the pool `key` resolves to.
+    function poolState(address nfpm, PoolKey calldata key)
+        external
+        payable
+        returns (uint160 sqrtPriceX96, int24 tick, int24 tickSpacing);
+
     function mint(
         address nfpm,
         PoolKey calldata key,

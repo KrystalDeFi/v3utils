@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
+import {TickMath} from "v3-core/libraries/TickMath.sol";
 import {CoreBase} from "../../../src/router/base/CoreBase.sol";
 import {IAdapter} from "../../../src/router/interfaces/IAdapter.sol";
 import {PoolKey, Position} from "../../../src/router/RouterTypes.sol";
@@ -54,6 +55,13 @@ contract AdapterHarness is CoreBase {
         return abi.decode(_delegate(_adapter(nfpm), abi.encodeCall(IAdapter.position, (nfpm, tokenId))), (Position));
     }
 
+    function poolState(address nfpm, PoolKey calldata key) external onlyDelegateCall returns (uint160, int24, int24) {
+        return
+            abi.decode(
+                _delegate(_adapter(nfpm), abi.encodeCall(IAdapter.poolState, (nfpm, key))), (uint160, int24, int24)
+            );
+    }
+
     function pool(address nfpm, PoolKey calldata key) external onlyDelegateCall returns (address) {
         return abi.decode(_delegate(_adapter(nfpm), abi.encodeCall(IAdapter.pool, (nfpm, key))), (address));
     }
@@ -86,13 +94,14 @@ abstract contract AdapterConformance is RouterTestBase {
         _deployRouter(makeAddr("rtWeth"));
         harness = new AdapterHarness();
         _register(f.nfpm, f.adapter, address(0));
-        bytes4[6] memory sels = [
+        bytes4[7] memory sels = [
             AdapterHarness.mint.selector,
             AdapterHarness.increase.selector,
             AdapterHarness.decrease.selector,
             AdapterHarness.collect.selector,
             AdapterHarness.position.selector,
-            AdapterHarness.pool.selector
+            AdapterHarness.pool.selector,
+            AdapterHarness.poolState.selector
         ];
         for (uint256 i; i < sels.length; i++) {
             _registerModule(sels[i], address(harness));
@@ -197,6 +206,16 @@ abstract contract AdapterConformance is RouterTestBase {
     function test_conformance_poolLookup() public {
         address pool = abi.decode(_exec(abi.encodeCall(AdapterHarness.pool, (f.nfpm, f.key))), (address));
         assertEq(pool, f.expectedPool, "pool(key)");
+    }
+
+    function test_conformance_poolState() public {
+        (uint160 price, int24 tick, int24 spacing) =
+            abi.decode(_exec(abi.encodeCall(AdapterHarness.poolState, (f.nfpm, f.key))), (uint160, int24, int24));
+        (, bytes memory ts) = f.expectedPool.staticcall(abi.encodeWithSignature("tickSpacing()"));
+        assertEq(spacing, abi.decode(ts, (int24)), "tickSpacing");
+        assertTrue(price != 0, "sqrtPrice");
+        assertLe(TickMath.getSqrtRatioAtTick(tick), price, "price >= tick floor");
+        assertLt(price, TickMath.getSqrtRatioAtTick(tick + 1), "price < next tick");
     }
 
     function test_conformance_allowanceReset() public {

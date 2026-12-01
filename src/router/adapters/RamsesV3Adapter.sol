@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import {INonfungiblePositionManager as INfpm} from "../../Nfpm.sol";
 import {PoolKey, Position} from "../RouterTypes.sol";
 import {AdapterBase} from "./AdapterBase.sol";
+import {PoolStateLib} from "./PoolStateLib.sol";
 
 interface IRamsesNfpm {
     /// @dev The pool deployer (the NFPM has no `factory()`).
@@ -50,6 +51,19 @@ contract RamsesV3Adapter is AdapterBase {
     function pool(address nfpm, PoolKey calldata key) external payable onlyDelegateCall returns (address) {
         address factory = IRamsesDeployer(IRamsesNfpm(nfpm).deployer()).RamsesV3Factory();
         return IRamsesFactory(factory).getPool(key.token0, key.token1, key.tickSpacing);
+    }
+
+    function poolState(address nfpm, PoolKey calldata key)
+        external
+        payable
+        onlyDelegateCall
+        returns (uint160 sqrtPriceX96, int24 tick, int24 tickSpacing)
+    {
+        return PoolStateLib.read(
+            IRamsesFactory(IRamsesDeployer(IRamsesNfpm(nfpm).deployer()).RamsesV3Factory())
+                .getPool(key.token0, key.token1, key.tickSpacing),
+            bytes4(keccak256("slot0()"))
+        );
     }
 
     function mint(

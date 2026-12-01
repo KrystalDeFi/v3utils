@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
+import {PoolKey, Position} from "../../../src/router/RouterTypes.sol";
 import {RouterStorage} from "../../../src/router/RouterStorage.sol";
 
 /// @dev Module stand-in, delegatecalled by the router.
@@ -41,6 +42,42 @@ contract MockModule {
     /// @dev Has `payer` send `amount` of native into the router mid-flow (as an aggregator or NFPM paying native does).
     function receiveNative(MockNativePayer payer, uint256 amount) external {
         payer.pay(address(this), amount);
+    }
+
+    /// @dev Test-only ERC-7201 slot for the `position` / `poolState` stubs (the mock runs delegatecalled as an adapter).
+    /// keccak256(abi.encode(uint256(keccak256("v3utils.test.MockModule.view")) - 1)) & ~bytes32(uint256(0xff))
+    bytes32 private constant VIEW_SLOT =
+        keccak256(abi.encode(uint256(keccak256("v3utils.test.MockModule.view")) - 1)) & ~bytes32(uint256(0xff));
+
+    struct ViewStore {
+        Position position;
+        uint160 sqrtPriceX96;
+        int24 tick;
+        int24 tickSpacing;
+    }
+
+    function _view() private pure returns (ViewStore storage v) {
+        bytes32 slot = VIEW_SLOT;
+        assembly {
+            v.slot := slot
+        }
+    }
+
+    function setView(Position memory p, uint160 sqrtPriceX96, int24 tick, int24 tickSpacing) external {
+        ViewStore storage v = _view();
+        v.position = p;
+        v.sqrtPriceX96 = sqrtPriceX96;
+        v.tick = tick;
+        v.tickSpacing = tickSpacing;
+    }
+
+    function position(address, uint256) external view returns (Position memory) {
+        return _view().position;
+    }
+
+    function poolState(address, PoolKey calldata) external view returns (uint160, int24, int24) {
+        ViewStore storage v = _view();
+        return (v.sqrtPriceX96, v.tick, v.tickSpacing);
     }
 
     /// @dev Catches the automation flow selectors: returns the recorded automation state and the calldata it got.
