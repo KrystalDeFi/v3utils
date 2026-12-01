@@ -1399,13 +1399,19 @@ contract RouterTest is Test, OrderV6Builder {
 
     function test_auto_warming_writesNothing() public {
         _readyAuto();
+        vm.warp(block.timestamp + 100);
         nfpm.setOwner(R, alice);
         nfpm.setOwner(R + 1, alice);
         OrderV6 memory o = _recurring(600);
         o.tokenId = R;
+        // an older order of the same type: it runs after the warming call only if that call wrote no supersede record
+        OrderV6 memory older = _recurring(600);
+        older.tokenId = R;
+        older.signatureTime = o.signatureTime - 10;
         _setViewFor(R, _view(), 79228162514264337593543950336, 7, 10);
         router.execute(abi.encodeCall(MockModule.setMint, (R + 1)));
         (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        (bytes memory olderOrder, bytes memory olderSig) = _signV6(router, aliceKey, older);
         bytes32 digest = router.hashOrder(order);
         _setReady(false);
         vm.prank(operator);
@@ -1415,10 +1421,10 @@ contract RouterTest is Test, OrderV6Builder {
         (uint256 root, uint32 seq) = _lin(alice, R + 1);
         assertEq(root, R + 1, "no link");
         assertEq(seq, 0);
-        // the supersede record is unset too: an older order of the same type still runs once ready
+        // the supersede record is unset: the OLDER order is not rejected as superseded once ready
         _setReady(true);
         vm.prank(operator);
-        router.executeAutomation(alice, address(nfpm), R, uint8(AutoAction.AUTO_ADJUST), aData, order, sig);
+        router.executeAutomation(alice, address(nfpm), R, uint8(AutoAction.AUTO_ADJUST), aData, olderOrder, olderSig);
         assertGt(router.lastRunAt(alice, address(nfpm), R), 0);
         (root, seq) = _lin(alice, R + 1);
         assertEq(seq, 1, "linked after the real run");

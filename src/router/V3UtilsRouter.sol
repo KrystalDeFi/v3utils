@@ -60,6 +60,8 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     event MaxFeeSet(FeeType feeType, uint64 maxFeeX64);
     event PriceGuardSet(address guard);
     event ValueChecked(address indexed account, bytes32 indexed digest, uint256 valueIn, uint256 valueOut);
+    /// @dev Emitted by the `AutomationPrice` library (delegatecalled): declared here so the ABI carries it.
+    event TwapWarming(address indexed account, bytes32 indexed digest, address pool);
     event LockedForever();
     event CancelOrder(address user, bytes32 hash, bytes signature);
 

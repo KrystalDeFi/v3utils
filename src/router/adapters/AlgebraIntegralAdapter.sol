@@ -70,7 +70,8 @@ contract AlgebraIntegralAdapter is AdapterBase {
     }
 
     /// @dev Integral pools keep their oracle in a plugin (`plugin()`), which grows its own timepoints. `ready` is
-    /// whether that plugin serves the window now; a pool with no plugin is never ready.
+    /// always true when it returns: a pool whose plugin is missing or serves no `getTimepoints` can never be ready, so
+    /// it reverts `TwapUnavailable(pool)` (spec §6.2) instead of warming forever.
     function ensureObservations(address nfpm, PoolKey calldata key)
         external
         payable
@@ -81,6 +82,7 @@ contract AlgebraIntegralAdapter is AdapterBase {
         if (pool_ == address(0)) revert TwapUnavailable(address(0));
         address plugin_ = _plugin(pool_);
         if (plugin_ != address(0)) (ready,) = UniOracleLib.twapOf(plugin_, GET_TIMEPOINTS);
+        if (!ready) revert TwapUnavailable(pool_);
     }
 
     function poolTicks(address pool_) external view returns (int24 spot, int24 twap) {

@@ -106,11 +106,9 @@ contract AlgebraIntegralAdapterTest is AdapterConformance {
         }
     }
 
-    function test_ensureObservations_noOraclePlugin_notReady() public {
-        (address p, bool ready) =
-            abi.decode(_exec(abi.encodeCall(AdapterHarness.ensureObservations, (f.nfpm, f.key))), (address, bool));
-        assertEq(p, f.expectedPool);
-        assertFalse(ready);
+    function test_ensureObservations_noOraclePlugin_reverts() public {
+        vm.expectRevert(abi.encodeWithSelector(IRouterErrors.TwapUnavailable.selector, f.expectedPool));
+        _exec(abi.encodeCall(AdapterHarness.ensureObservations, (f.nfpm, f.key)));
     }
 
     function test_poolTicks_oraclePlugin_serves() public {
