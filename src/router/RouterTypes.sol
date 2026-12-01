@@ -51,6 +51,17 @@ struct Position {
     uint128 liquidity;
 }
 
+/// @notice What the router hands the validator: the target position as the router read it (via its adapter) and the
+/// pool's current price.
+struct PositionView {
+    address nfpm;
+    uint256 tokenId;
+    Position position;
+    uint160 sqrtPriceX96;
+    int24 tick;
+    int24 tickSpacing;
+}
+
 struct MintParams {
     int24 tickLower;
     int24 tickUpper;
