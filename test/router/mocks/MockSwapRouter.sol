@@ -20,6 +20,14 @@ contract MockSwapRouter {
         IERC20(tokenOut).safeTransfer(msg.sender, amountOut);
     }
 
+    /// @dev Pulls the caller's full allowance of `tokenIn` and pays `amountIn * num / den` of `tokenOut`: a swap at a
+    /// fixed price, for tests that need an honest or a short fill of whatever amount the flow holds.
+    function swapAt(address tokenIn, address tokenOut, uint256 num, uint256 den) external payable {
+        uint256 amountIn = IERC20(tokenIn).allowance(msg.sender, address(this));
+        IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), amountIn);
+        IERC20(tokenOut).safeTransfer(msg.sender, amountIn * num / den);
+    }
+
     /// @dev Pulls only `amountIn` of `tokenIn`, leaving any extra allowance in place.
     function swapExact(address tokenIn, uint256 amountIn, address tokenOut, uint256 amountOut) external payable {
         IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), amountIn);

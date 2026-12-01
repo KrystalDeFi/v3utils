@@ -542,18 +542,18 @@ contract CoreMintTest is UniV3FlowBase {
         (tokenId,,,) = INonfungiblePositionManager(NFPM)
             .mint(
                 INonfungiblePositionManager.MintParams({
-                    token0: WETH,
-                    token1: USDC,
-                    fee: key.fee,
-                    tickLower: IN_LOWER,
-                    tickUpper: IN_UPPER,
-                    amount0Desired: IN_WETH,
-                    amount1Desired: IN_USDC,
-                    amount0Min: 0,
-                    amount1Min: 0,
-                    recipient: alice,
-                    deadline: block.timestamp
-                })
+                token0: WETH,
+                token1: USDC,
+                fee: key.fee,
+                tickLower: IN_LOWER,
+                tickUpper: IN_UPPER,
+                amount0Desired: IN_WETH,
+                amount1Desired: IN_USDC,
+                amount0Min: 0,
+                amount1Min: 0,
+                recipient: alice,
+                deadline: block.timestamp
+            })
             );
         IERC721(NFPM).setApprovalForAll(address(router), true);
         vm.stopPrank();

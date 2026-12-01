@@ -391,7 +391,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
 
     /// @dev Prices AERO against WETH (the pool with tickSpacing 200) so the validator lets the reward be swapped or paid
     /// out; the router warms and the guard prices that pool's TWAP.
-    function _rewardRef(OrderV6 memory o, address nfpm) internal view override returns (OrderV6 memory) {
+    function _rewardRef(OrderV6 memory o, address nfpm) internal pure override returns (OrderV6 memory) {
         return _withPriceRef(o, AERO, nfpm, WETH, 0, 200);
     }
 
