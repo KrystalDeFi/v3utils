@@ -5,9 +5,11 @@ pragma abicoder v2;
 import {SignatureValidator} from "@krystal/util-contracts/contracts/SignatureValidator.sol";
 import {IRouterErrors} from "../IRouterErrors.sol";
 import {OrderV6, OrderHashV6, OrderV6Enums} from "../order/OrderV6.sol";
+import {AutoAction} from "../RouterTypes.sol";
+import {RouterStorage} from "../RouterStorage.sol";
 
-/// @notice The router's own order bookkeeping: EIP-712 digest, cancel / nonce / one-shot state and the checks that
-/// read them. Router-own storage: delegatecalled code never writes it.
+/// @notice The router's own order bookkeeping: EIP-712 digest, cancel / nonce / one-shot state, position lineage and
+/// per-type supersede, and the checks that read them. Router-own storage: delegatecalled code never writes it.
 abstract contract OrderAuth is IRouterErrors {
     bytes32 internal constant DOMAIN_TYPE_HASH =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
@@ -20,8 +22,24 @@ abstract contract OrderAuth is IRouterErrors {
     mapping(address => uint256) private _minNonce;
     address internal _orderValidator;
 
+    /// @dev Where a position sits in a recurring rebalance chain. Unset (`seq == 0`) means root = the position itself.
+    struct Link {
+        uint224 root;
+        uint32 seq;
+    }
+
+    /// @dev keccak256(abi.encode(account, nfpm, tokenId)) -> link. Written for the positions an automated rebalance
+    /// mints, so the chain a signed order covers is exactly what the router itself produced for that account.
+    mapping(bytes32 => Link) private _link;
+    /// @dev keccak256(abi.encode(account, nfpm, root, orderType)) -> (seq << 64 | signatureTime) of the newest order
+    /// that ran: an order older than it, in (seq, signatureTime) order, is superseded.
+    mapping(bytes32 => uint96) private _latest;
+
     event OrderValidatorSet(address validator);
     event NoncesInvalidated(address indexed account, uint256 newMinNonce);
+    event PositionLinked(
+        address indexed account, address indexed nfpm, uint256 oldTokenId, uint256 newTokenId, uint256 root, uint32 seq
+    );
     event OrderExecuted(address indexed account, bytes32 indexed digest, address nfpm, uint256 tokenId, uint8 action);
 
     constructor() {
@@ -30,12 +48,12 @@ abstract contract OrderAuth is IRouterErrors {
         );
     }
 
-    /// @dev Chain, NFPM, expiry and nonce, then `account`'s signature, not cancelled, one-shot not yet used. `oneShot`: the
-    /// order runs once (mark it after a successful run).
-    function _authorize(address account, address nfpm, bytes calldata order, bytes calldata signature)
+    /// @dev Chain, NFPM, expiry and nonce, then `account`'s signature, not cancelled, one-shot not yet used; then that
+    /// `tokenId` is in the lineage of the order's position and the order is not superseded.
+    function _authorize(address account, address nfpm, uint256 tokenId, bytes calldata order, bytes calldata signature)
         internal
         view
-        returns (bytes32 digest, bool oneShot)
+        returns (bytes32 digest)
     {
         OrderV6 memory o = abi.decode(order, (OrderV6));
         if (o.chainId != int64(int256(block.chainid))) revert WrongChainId();
@@ -47,7 +65,66 @@ abstract contract OrderAuth is IRouterErrors {
         bytes32 key = _key(account, digest);
         if (_cancelledOrder[key]) revert OrderCancelled();
         if (_orderUsed[key]) revert OrderUsed(); // only one-shot orders are ever marked
-        oneShot = _isOneShot(o);
+        _checkLineage(account, nfpm, tokenId, o);
+    }
+
+    /// @dev `Q = o.tokenId` must be `tokenId` or an ancestor of it in `account`'s chain, and no newer order of the same
+    /// type on the chain may have run.
+    function _checkLineage(address account, address nfpm, uint256 tokenId, OrderV6 memory o) private view {
+        (uint256 root, uint32 seq) = _lineage(account, nfpm, tokenId);
+        (uint256 qRoot, uint32 qSeq) = _lineage(account, nfpm, o.tokenId);
+        if (qRoot != root || qSeq > seq) revert NotInLineage();
+        if (_pack(qSeq, o.signatureTime) < _latest[_latestKey(account, nfpm, root, o.orderType)]) {
+            revert OrderSuperseded();
+        }
+    }
+
+    /// @dev After a successful flow: marks a one-shot order used, records `o` as the newest of its type, and links the
+    /// position an `adjustRange` minted (`mintedTokenId`, cleared here) into `tokenId`'s chain.
+    function _finish(address account, address nfpm, uint256 tokenId, uint8 action, bytes calldata order, bytes32 digest)
+        internal
+    {
+        OrderV6 memory o = abi.decode(order, (OrderV6));
+        if (_isOneShot(o)) _orderUsed[_key(account, digest)] = true;
+        (uint256 root, uint32 seq) = _lineage(account, nfpm, tokenId);
+        (, uint32 qSeq) = _lineage(account, nfpm, o.tokenId);
+        bytes32 lk = _latestKey(account, nfpm, root, o.orderType);
+        uint96 packed = _pack(qSeq, o.signatureTime);
+        if (packed > _latest[lk]) _latest[lk] = packed;
+        _linkMinted(account, nfpm, tokenId, action, root, seq);
+    }
+
+    function _linkMinted(address account, address nfpm, uint256 tokenId, uint8 action, uint256 root, uint32 seq)
+        private
+    {
+        RouterStorage.Layout storage s = RouterStorage.layout();
+        uint256 minted = s.mintedTokenId;
+        if (minted == 0) return;
+        s.mintedTokenId = 0;
+        if (action != uint8(AutoAction.AUTO_ADJUST)) return;
+        if (root > type(uint224).max) revert TokenIdTooLarge();
+        seq += 1;
+        // forge-lint: disable-next-line(unsafe-typecast)
+        _link[_linkKey(account, nfpm, minted)] = Link(uint224(root), seq);
+        emit PositionLinked(account, nfpm, tokenId, minted, root, seq);
+    }
+
+    function _lineage(address account, address nfpm, uint256 tokenId) private view returns (uint256 root, uint32 seq) {
+        Link storage l = _link[_linkKey(account, nfpm, tokenId)];
+        if (l.seq == 0) return (tokenId, 0);
+        return (l.root, l.seq);
+    }
+
+    function _pack(uint32 seq, uint64 signatureTime) private pure returns (uint96) {
+        return (uint96(seq) << 64) | signatureTime;
+    }
+
+    function _linkKey(address account, address nfpm, uint256 tokenId) private pure returns (bytes32) {
+        return keccak256(abi.encode(account, nfpm, tokenId));
+    }
+
+    function _latestKey(address account, address nfpm, uint256 root, uint8 orderType) private pure returns (bytes32) {
+        return keccak256(abi.encode(account, nfpm, root, orderType));
     }
 
     /// @dev Rebalance without `recurring`, auto-exit and range order run once; compound, harvest and recurring
@@ -56,10 +133,6 @@ abstract contract OrderAuth is IRouterErrors {
         uint8 t = o.orderType;
         return (t == OrderV6Enums.ORDER_REBALANCE && !o.config.rebalanceConfig.recurring)
             || t == OrderV6Enums.ORDER_AUTO_EXIT || t == OrderV6Enums.ORDER_RANGE_ORDER;
-    }
-
-    function _markUsed(address account, bytes32 digest) internal {
-        _orderUsed[_key(account, digest)] = true;
     }
 
     function _cancel(address account, bytes32 digest) internal {
@@ -86,6 +159,12 @@ abstract contract OrderAuth is IRouterErrors {
 
     function isOrderUsed(address account, bytes32 digest) external view returns (bool) {
         return _orderUsed[_key(account, digest)];
+    }
+
+    /// @notice `tokenId`'s root and distance from it in `account`'s recurring rebalance chain: (tokenId, 0) unless an
+    /// automated `adjustRange` minted it.
+    function lineage(address account, address nfpm, uint256 tokenId) external view returns (uint256, uint32) {
+        return _lineage(account, nfpm, tokenId);
     }
 
     function minNonce(address account) external view returns (uint256) {

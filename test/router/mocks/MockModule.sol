@@ -54,6 +54,9 @@ contract MockModule {
         uint160 sqrtPriceX96;
         int24 tick;
         int24 tickSpacing;
+        uint256 tokenId;
+        bytes32 keyHash;
+        uint256 mintNext;
     }
 
     function _view() private pure returns (ViewStore storage v) {
@@ -63,20 +66,33 @@ contract MockModule {
         }
     }
 
-    function setView(Position memory p, uint160 sqrtPriceX96, int24 tick, int24 tickSpacing) external {
+    error WrongView();
+
+    /// @dev Also records the tokenId and pool the stubs must be asked about; any other query reverts `WrongView()`.
+    function setView(Position memory p, uint160 sqrtPriceX96, int24 tick, int24 tickSpacing, uint256 tokenId) external {
         ViewStore storage v = _view();
         v.position = p;
         v.sqrtPriceX96 = sqrtPriceX96;
         v.tick = tick;
         v.tickSpacing = tickSpacing;
+        v.tokenId = tokenId;
+        v.keyHash = keccak256(abi.encode(p.key));
     }
 
-    function position(address, uint256) external view returns (Position memory) {
-        return _view().position;
+    /// @dev The id the flow fallback reports as minted (0: none), as `adjustRange` does.
+    function setMint(uint256 newTokenId) external {
+        _view().mintNext = newTokenId;
     }
 
-    function poolState(address, PoolKey calldata) external view returns (uint160, int24, int24) {
+    function position(address, uint256 tokenId) external view returns (Position memory) {
         ViewStore storage v = _view();
+        if (tokenId != v.tokenId) revert WrongView();
+        return v.position;
+    }
+
+    function poolState(address, PoolKey calldata key) external view returns (uint160, int24, int24) {
+        ViewStore storage v = _view();
+        if (keccak256(abi.encode(key)) != v.keyHash) revert WrongView();
         return (v.sqrtPriceX96, v.tick, v.tickSpacing);
     }
 
@@ -85,6 +101,7 @@ contract MockModule {
     fallback(bytes calldata data) external returns (bytes memory) {
         RouterStorage.Layout storage s = RouterStorage.layout();
         s.expectedNft = keccak256(data);
+        s.mintedTokenId = _view().mintNext; // unconditional, so the router's own clearing is what tests observe
         return abi.encode(s.automationAccount, s.automationTarget, data);
     }
 }

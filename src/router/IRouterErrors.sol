@@ -40,6 +40,7 @@ interface IRouterErrors {
     error NoOrderValidator();
     /// @dev The order was signed on a position that is not the target or one of its ancestors on the account's chain.
     error NotInLineage();
+    error TokenIdTooLarge();
     /// @dev A newer order of the same type already ran on this position chain.
     error OrderSuperseded();
 

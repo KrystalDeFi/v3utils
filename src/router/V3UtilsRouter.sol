@@ -24,7 +24,8 @@ import {IFarm} from "./interfaces/IFarm.sol";
 /// delegatecall a per-NFPM adapter and an optional per-NFPM farm. Roles, pause, reentrancy, order checks, cancel,
 /// rescue and the NFT receive guard live here.
 /// @dev Shared config and flow state is in the `RouterStorage` slot. The router's own storage (roles, pause,
-/// reentrancy, cancelled orders) is never written by delegatecalled code, which declares no storage.
+/// reentrancy, cancelled and used orders, minNonce, the order validator, position lineage and supersede state) is
+/// never written by delegatecalled code, which declares no storage.
 ///
 /// Roles: DEFAULT_ADMIN_ROLE administers roles; ADMIN_ROLE sets registries and config, pauses and locks;
 /// OPERATOR_ROLE runs signed orders; WITHDRAWER_ROLE rescues stray assets.
@@ -99,7 +100,9 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     function execute(bytes calldata data) external payable nonReentrant whenNotPaused returns (bytes memory) {
         // truncating to the selector is the point; data shorter than 4 bytes pads with zeros and finds no module
         // forge-lint: disable-next-line(unsafe-typecast)
-        return _delegate(bytes4(data), data);
+        bytes memory ret = _delegate(bytes4(data), data);
+        RouterStorage.layout().mintedTokenId = 0; // only an automated flow reports a mint; never leave one behind
+        return ret;
     }
 
     /// @notice Operator entry point: runs `action` on `account`'s position `tokenId` of `nfpm` under an order `account`
@@ -123,10 +126,10 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
             if (s.adapter[nfpm] == address(0)) revert UnsupportedNfpm();
             if (!_isHolder(s.farm[nfpm], account, nfpm, tokenId)) revert NotPositionHolder();
         }
-        (bytes32 digest, bool oneShot) = _authorize(account, nfpm, order, signature);
+        bytes32 digest = _authorize(account, nfpm, tokenId, order, signature);
         _validate(nfpm, tokenId, action, actionData, order);
         ret = _runFlow(account, nfpm, tokenId, action, actionData);
-        if (oneShot) _markUsed(account, digest);
+        _finish(account, nfpm, tokenId, action, order, digest);
         emit OrderExecuted(account, digest, nfpm, tokenId, action);
     }
 

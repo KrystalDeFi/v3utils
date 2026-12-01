@@ -2,8 +2,8 @@
 pragma solidity ^0.8.0;
 
 /// @notice Router state shared with the modules, adapters and farms it delegatecalls, in one ERC-7201 slot.
-/// @dev Append-only: never reorder, retype or remove a field. Router-own state (roles, pause, reentrancy, cancelled
-/// orders) lives in the router's regular storage and is never written by delegatecalled code.
+/// @dev Append-only: never reorder, retype or remove a field. Router-own state (roles, pause, reentrancy, cancelled and
+/// used orders, minNonce, the order validator, position lineage and supersede state) lives in the router's regular storage and is never written by delegatecalled code.
 library RouterStorage {
     /// @dev `nativeMode` values.
     uint8 internal constant NATIVE_WRAPPED = 0;
@@ -40,6 +40,9 @@ library RouterStorage {
         // ---- registries (appended)
         /// @dev `executeAutomation`'s action -> flow selector, keyed by `uint8(AutoAction)`; zero means unmapped.
         mapping(uint8 => bytes4) autoSelector;
+        // ---- per-call flow state (appended)
+        /// @dev The tokenId an `adjustRange` flow minted under `executeAutomation`; the router reads it, then clears it.
+        uint256 mintedTokenId;
     }
 
     function layout() internal pure returns (Layout storage l) {

@@ -172,6 +172,46 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         _assertRecordCleared();
     }
 
+    /// A recurring rebalance order signed on R runs R -> R1 -> R2; re-signed on R2 and run (R3), the original is
+    /// superseded.
+    function test_recurringRebalanceChain_endToEnd() public {
+        (uint256 r,) = _aliceMints();
+        _churn();
+        bytes memory data = abi.encode(_adjustParams(r));
+        (bytes memory order, bytes memory sig) =
+            _signV6(router, aliceKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data));
+
+        (uint256 r1,) =
+            abi.decode(_autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
+        (uint256 root, uint32 seq) = router.lineage(alice, NFPM, r1);
+        assertEq(root, r);
+        assertEq(seq, 1);
+        data = abi.encode(_adjustParams(r1));
+        (uint256 r2,) =
+            abi.decode(_autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
+        (root, seq) = router.lineage(alice, NFPM, r2);
+        assertEq(root, r);
+        assertEq(seq, 2);
+        _assertRecordCleared();
+
+        // re-sign on R2 (one second later) and run it: R3
+        vm.warp(block.timestamp + 1);
+        data = abi.encode(_adjustParams(r2));
+        (bytes memory order2, bytes memory sig2) =
+            _signV6(router, aliceKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r2, data));
+        (uint256 r3,) =
+            abi.decode(_autoWith(alice, NFPM, r2, AutoAction.AUTO_ADJUST, data, order2, sig2), (uint256, uint128));
+        (root, seq) = router.lineage(alice, NFPM, r3);
+        assertEq(root, r);
+        assertEq(seq, 3);
+
+        data = abi.encode(_adjustParams(r3));
+        vm.expectRevert(IRouterErrors.OrderSuperseded.selector);
+        _autoWith(alice, NFPM, r3, AutoAction.AUTO_ADJUST, data, order, sig);
+        // the newer order keeps running
+        _autoWith(alice, NFPM, r3, AutoAction.AUTO_ADJUST, data, order2, sig2);
+    }
+
     function test_auto_harvest_unstaked_tradingFees() public {
         (uint256 tokenId, uint128 liquidity) = _aliceMints();
         _churn();
@@ -369,6 +409,38 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         assertEq(_liq(newId), liquidity);
         _assertRouterClean(_flowTokens());
         _assertRecordCleared();
+    }
+
+    /// The same chain while staked: each new NFT is staked for the staker, so the holder check goes through the farm.
+    function test_recurringRebalanceChain_staked() public {
+        uint256 r = _stakedA();
+        bytes memory data = abi.encode(_adjustParams(r, POOL_A, TS_A));
+        (bytes memory order, bytes memory sig) =
+            _signV6(router, stakerKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data));
+        (uint256 r1,) =
+            abi.decode(_autoWith(staker, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
+        _assertStaked(GAUGE_A, staker, r1);
+        data = abi.encode(_adjustParams(r1, POOL_A, TS_A));
+        (uint256 r2,) =
+            abi.decode(_autoWith(staker, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
+        _assertStaked(GAUGE_A, staker, r2);
+        (uint256 root, uint32 seq) = router.lineage(staker, NFPM, r2);
+        assertEq(root, r);
+        assertEq(seq, 2);
+
+        vm.warp(block.timestamp + 1);
+        data = abi.encode(_adjustParams(r2, POOL_A, TS_A));
+        (bytes memory order2, bytes memory sig2) =
+            _signV6(router, stakerKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r2, data));
+        (uint256 r3,) =
+            abi.decode(_autoWith(staker, NFPM, r2, AutoAction.AUTO_ADJUST, data, order2, sig2), (uint256, uint128));
+        (root, seq) = router.lineage(staker, NFPM, r3);
+        assertEq(root, r);
+        assertEq(seq, 3);
+
+        data = abi.encode(_adjustParams(r3, POOL_A, TS_A));
+        vm.expectRevert(IRouterErrors.OrderSuperseded.selector);
+        _autoWith(staker, NFPM, r3, AutoAction.AUTO_ADJUST, data, order, sig);
     }
 
     function test_auto_exit_staked_toWallet() public {

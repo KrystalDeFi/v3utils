@@ -11,7 +11,8 @@ import {
     InputTokenParams,
     SwapParams,
     AdjustRangeParams,
-    MintParams
+    MintParams,
+    Position
 } from "../../src/router/RouterTypes.sol";
 import {OrderV6} from "../../src/router/order/OrderV6.sol";
 import {OrderV6Builder} from "./order/OrderV6Builder.sol";
@@ -880,9 +881,13 @@ contract CoreBaseTest is Test, OrderV6Builder {
     function test_account_userAndAutomation() public {
         MockERC721 nfpm = new MockERC721();
         nfpm.mint(alice, 5);
-        address adapterStub = address(new MockModule()); // reports an empty position view
-        vm.prank(admin);
+        address adapterStub = address(new MockModule()); // reports an empty position view (of token 5)
+        vm.startPrank(admin);
         router.setAdapter(address(nfpm), adapterStub);
+        router.setModule(MockModule.setView.selector, adapterStub);
+        vm.stopPrank();
+        Position memory empty;
+        router.execute(abi.encodeCall(MockModule.setView, (empty, 0, 0, 0, 5)));
 
         AdjustRangeParams memory p;
         p.nfpm = address(nfpm);
