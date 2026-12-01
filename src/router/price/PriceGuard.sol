@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: BUSL-1.1
+pragma solidity ^0.8.0;
+pragma abicoder v2;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IAdapter} from "../interfaces/IAdapter.sol";
+import {IPriceGuard, GuardRequest} from "../interfaces/IPriceGuard.sol";
+import {Position} from "../RouterTypes.sol";
+import {RouterStorage} from "../RouterStorage.sol";
+import {OrderV6, OrderV6Enums} from "../order/OrderV6.sol";
+import {PriceMath} from "./PriceMath.sol";
+
+/// @notice Stateless price guard (spec 2026-11-30 section 6.1 and 6.4). `snapshot` gates spot against the 60 s TWAP
+/// and caps the signed slippage; `check` values the whole action at the pre-run TWAP prices, in position token1.
+contract PriceGuard is IPriceGuard {
+    int24 public immutable override maxDeviationTicks;
+    uint64 public immutable override maxSlippageX64;
+
+    /// @dev Everything `check` needs, so it cannot be steered by a different order or request than `snapshot` saw.
+    struct Pre {
+        bytes32 reqHash;
+        bytes32 orderHash;
+        address token0;
+        address token1;
+        int24 posTwap;
+        address[] refTokens;
+        address[] refPairs;
+        int24[] refTwaps;
+        address[] tokens; // value set; address(0) is native
+        uint256[] accountBal;
+        uint256[] feeTakerBal;
+        int24 tickLower;
+        int24 tickUpper;
+        uint128 liquidity0;
+        uint256 tolerance;
+    }
+
+    constructor(int24 maxDeviationTicks_, uint64 maxSlippageX64_) {
+        maxDeviationTicks = maxDeviationTicks_;
+        maxSlippageX64 = maxSlippageX64_;
+    }
+
+    // ------------------------------------------------------------------ snapshot
+
+    function snapshot(GuardRequest calldata r, bytes calldata order) external view override returns (bytes memory) {
+        OrderV6 memory o = abi.decode(order, (OrderV6));
+        if (
+            o.nfpmAddress != r.nfpm || o.tokenId != r.tokenId || o.priceRefs.length != r.refPools.length
+                || o.priceRefs.length != r.refAdapters.length
+        ) revert GuardMismatch();
+
+        Pre memory p;
+        p.reqHash = keccak256(abi.encode(r));
+        p.orderHash = keccak256(order);
+        p.tolerance = _tolerance(o);
+        if (p.tolerance > maxSlippageX64) revert SlippageTooHigh();
+
+        Position memory pos = IAdapter(r.adapter).positionView(r.nfpm, r.tokenId);
+        p.token0 = pos.key.token0;
+        p.token1 = pos.key.token1;
+        p.tickLower = pos.tickLower;
+        p.tickUpper = pos.tickUpper;
+        p.liquidity0 = pos.liquidity;
+        p.posTwap = _gate(r.adapter, r.positionPool);
+
+        uint256 n = o.priceRefs.length;
+        p.refTokens = new address[](n);
+        p.refPairs = new address[](n);
+        p.refTwaps = new int24[](n);
+        for (uint256 i; i < n; ++i) {
+            address pair = o.priceRefs[i].pairToken;
+            if (pair != p.token0 && pair != p.token1) revert InvalidPriceRef();
+            p.refTokens[i] = o.priceRefs[i].token;
+            p.refPairs[i] = pair;
+            p.refTwaps[i] = _gate(r.refAdapters[i], r.refPools[i]);
+        }
+
+        p.tokens = _valueSet(r.weth, p);
+        p.accountBal = _balances(r, p.tokens, r.account);
+        p.feeTakerBal = _balances(r, p.tokens, r.feeTaker);
+        return abi.encode(p);
+    }
+
+    function _gate(address adapter, address pool) private view returns (int24 twap) {
+        int24 spot;
+        (spot, twap) = IAdapter(adapter).poolTicks(pool);
+        int256 d = int256(spot) - int256(twap);
+        if (d < 0) d = -d;
+        if (d > int256(maxDeviationTicks)) revert PriceDeviation(pool);
+    }
+
+    function _tolerance(OrderV6 memory o) private pure returns (uint256) {
+        uint8 t = o.orderType;
+        if (t == OrderV6Enums.ORDER_REBALANCE) {
+            return uint256(o.config.rebalanceConfig.rebalanceAction.swapSlippageX64)
+                + o.config.rebalanceConfig.rebalanceAction.liquiditySlippageX64;
+        }
+        if (t == OrderV6Enums.ORDER_RANGE_ORDER) {
+            return uint256(o.config.rangeOrderConfig.action.swapSlippageX64)
+                + o.config.rangeOrderConfig.action.withdrawSlippageX64;
+        }
+        if (t == OrderV6Enums.ORDER_AUTO_COMPOUND) {
+            return uint256(o.config.autoCompoundConfig.action.poolSlippageX64)
+                + o.config.autoCompoundConfig.action.swapSlippageX64;
+        }
+        if (t == OrderV6Enums.ORDER_AUTO_HARVEST) {
+            return uint256(o.config.autoHarvestConfig.action.swapSlippageX64)
+                + o.config.autoHarvestConfig.action.liquiditySlippageX64;
+        }
+        return
+            uint256(o.config.autoExitConfig.action.swapSlippageX64)
+                + o.config.autoExitConfig.action.liquiditySlippageX64;
+    }
+
+    /// @dev token0, token1, each distinct ref token, then native when `weth` is one of them.
+    function _valueSet(address weth, Pre memory p) private pure returns (address[] memory set) {
+        uint256 n = p.refTokens.length;
+        set = new address[](n + 3);
+        uint256 len;
+        set[len++] = p.token0;
+        if (p.token1 != p.token0) set[len++] = p.token1;
+        bool hasWeth = weth == p.token0 || weth == p.token1;
+        for (uint256 i; i < n; ++i) {
+            address t = p.refTokens[i];
+            if (t == weth) hasWeth = true;
+            if (!_in(set, len, t)) set[len++] = t;
+        }
+        if (hasWeth) set[len++] = address(0);
+        assembly {
+            mstore(set, len)
+        }
+    }
+
+    function _in(address[] memory set, uint256 len, address t) private pure returns (bool) {
+        for (uint256 i; i < len; ++i) {
+            if (set[i] == t) return true;
+        }
+        return false;
+    }
+
+    function _balances(GuardRequest calldata r, address[] memory tokens, address who)
+        private
+        view
+        returns (uint256[] memory out)
+    {
+        out = new uint256[](tokens.length);
+        for (uint256 i; i < tokens.length; ++i) {
+            out[i] = _bal(r, tokens[i], who);
+        }
+    }
+
+    /// @dev Native is `address(0)`. On an ENSHRINED chain `weth` is a view of native, so it is not read and native
+    /// counts once, rescaled to `weth` units.
+    function _bal(GuardRequest calldata r, address token, address who) private view returns (uint256) {
+        bool enshrined = r.nativeMode == RouterStorage.NATIVE_ENSHRINED;
+        if (token == address(0)) return enshrined ? who.balance / r.nativeScale : who.balance;
+        if (enshrined && token == r.weth) return 0;
+        return IERC20(token).balanceOf(who);
+    }
+
+    // ------------------------------------------------------------------ check
+
+    function check(
+        GuardRequest calldata r,
+        bytes calldata order,
+        bytes calldata pre,
+        uint256 mintedTokenId,
+        address[] calldata earnedTokens,
+        uint256[] calldata earnedAmounts
+    ) external view override returns (uint256 valueIn, uint256 valueOut) {
+        Pre memory p = abi.decode(pre, (Pre));
+        if (keccak256(abi.encode(r)) != p.reqHash || keccak256(order) != p.orderHash) revert GuardMismatch();
+        if (earnedTokens.length != earnedAmounts.length) revert GuardMismatch();
+
+        (valueIn, valueOut) = _positionValues(r, p, mintedTokenId);
+
+        valueIn += _earned(r.weth, p, earnedTokens, earnedAmounts);
+        (uint256 inB, uint256 outB) = _walletDeltas(r, p);
+        valueIn += inB;
+        valueOut += outB;
+
+        if (valueIn == 0) return (0, valueOut);
+        if (valueOut << 64 < valueIn * ((1 << 64) - p.tolerance)) revert ValueLoss(valueIn, valueOut);
+    }
+
+    function _earned(address weth, Pre memory p, address[] calldata tokens, uint256[] calldata amounts)
+        private
+        pure
+        returns (uint256 v)
+    {
+        for (uint256 i; i < tokens.length; ++i) {
+            if (_in(p.tokens, p.tokens.length, tokens[i])) v += _value(weth, p, tokens[i], amounts[i]);
+        }
+    }
+
+    function _walletDeltas(GuardRequest calldata r, Pre memory p) private view returns (uint256 inV, uint256 outV) {
+        (inV, outV) = _deltas(r, p, r.account, p.accountBal);
+        (uint256 inF, uint256 outF) = _deltas(r, p, r.feeTaker, p.feeTakerBal);
+        inV += inF;
+        outV += outF;
+    }
+
+    /// @dev PVs at the fair price: liquidity removed from or added to `tokenId`, and the minted position.
+    function _positionValues(GuardRequest calldata r, Pre memory p, uint256 mintedTokenId)
+        private
+        view
+        returns (uint256 inV, uint256 outV)
+    {
+        uint128 l1 = _liquidityNow(r);
+        if (p.liquidity0 > l1) inV = _pv(r.weth, p, p.tickLower, p.tickUpper, p.liquidity0 - l1);
+        else outV = _pv(r.weth, p, p.tickLower, p.tickUpper, l1 - p.liquidity0);
+        if (mintedTokenId != 0) {
+            Position memory m = IAdapter(r.adapter).positionView(r.nfpm, mintedTokenId);
+            if (m.key.token0 != p.token0 || m.key.token1 != p.token1) revert GuardMismatch();
+            outV += _pv(r.weth, p, m.tickLower, m.tickUpper, m.liquidity);
+        }
+    }
+
+    /// @dev The position may be burned by the flow (the adapter then reverts); that is zero liquidity.
+    function _liquidityNow(GuardRequest calldata r) private view returns (uint128) {
+        try IAdapter(r.adapter).positionView(r.nfpm, r.tokenId) returns (Position memory pos) {
+            return pos.liquidity;
+        } catch {
+            return 0;
+        }
+    }
+
+    function _deltas(GuardRequest calldata r, Pre memory p, address who, uint256[] memory before)
+        private
+        view
+        returns (uint256 inV, uint256 outV)
+    {
+        for (uint256 i; i < p.tokens.length; ++i) {
+            uint256 b = _bal(r, p.tokens[i], who);
+            if (b > before[i]) outV += _value(r.weth, p, p.tokens[i], b - before[i]);
+            else if (b < before[i]) inV += _value(r.weth, p, p.tokens[i], before[i] - b);
+        }
+    }
+
+    function _pv(address weth, Pre memory p, int24 tl, int24 tu, uint128 liq) private pure returns (uint256) {
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(p.posTwap, tl, tu, liq);
+        return _value(weth, p, p.token0, a0) + a1;
+    }
+
+    /// @dev `amount` of `token` in position token1 at the pre-run TWAP ticks; native is priced as `weth`.
+    function _value(address weth, Pre memory p, address token, uint256 amount) private pure returns (uint256 v) {
+        if (token == address(0)) token = weth;
+        if (token == p.token1) return amount;
+        if (token == p.token0) return PriceMath.quote(p.posTwap, amount, token, p.token1);
+        for (uint256 i; i < p.refTokens.length; ++i) {
+            if (p.refTokens[i] != token) continue;
+            v = PriceMath.quote(p.refTwaps[i], amount, token, p.refPairs[i]);
+            if (p.refPairs[i] == p.token0) v = PriceMath.quote(p.posTwap, v, p.token0, p.token1);
+            return v;
+        }
+    }
+}
