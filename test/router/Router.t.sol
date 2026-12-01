@@ -1024,7 +1024,7 @@ contract RouterTest is Test, OrderV6Builder {
         p.key.fee = 3000;
         p.key.tickSpacing = 60;
         _setView(p, 4295128740, -42, 60);
-        PositionView memory pv = PositionView(address(nfpm), TOKEN_ID, p, 4295128740, -42, 60);
+        PositionView memory pv = PositionView(address(nfpm), TOKEN_ID, p, 4295128740, -42, 60, address(0), weth);
 
         validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
         _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
@@ -1034,6 +1034,11 @@ contract RouterTest is Test, OrderV6Builder {
         validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
         vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "view"));
         _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        pv.weth = address(0xBAD);
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "view"));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        pv.weth = weth;
         pv.tick = -42;
         validator.expect(uint8(AutoAction.AUTO_EXIT), aData, aOrder, pv);
         vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "action"));
@@ -1044,6 +1049,34 @@ contract RouterTest is Test, OrderV6Builder {
         _setViewFor(TOKEN_ID + 1, p, 4295128740, -42, 60);
         vm.expectRevert(MockModule.WrongView.selector);
         _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
+    /// `reward` is the farm's reward token for a staked position, and stays zero for a wallet holder even when the
+    /// NFPM has a farm.
+    function test_auto_validatorGetsReward_onlyWhenStaked() public {
+        _readyAuto();
+        MockFarm farm = new MockFarm(bob);
+        vm.prank(admin);
+        router.setFarm(address(nfpm), address(farm));
+        Position memory p = _view();
+        _setView(p, 4295128740, -42, 60);
+        PositionView memory pv = PositionView(address(nfpm), TOKEN_ID, p, 4295128740, -42, 60, address(0), weth);
+
+        // wallet holder: no reward even though a farm is registered
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+
+        // staker: the farm's reward token
+        bytes memory bobSig = _sign(bobKey, aOrder);
+        pv.reward = farm.rewardToken();
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        _auto(bob, AutoAction.AUTO_ADJUST, aOrder, bobSig);
+        // teeth: a view with no reward no longer matches what the router passes for a staker
+        // (a fresh order, since the first one is spent)
+        pv.reward = address(0);
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "view"));
+        _auto(bob, AutoAction.AUTO_ADJUST, aOrder, bobSig);
     }
 
     function test_setOrderValidator_lockedAndCodeChecks() public {

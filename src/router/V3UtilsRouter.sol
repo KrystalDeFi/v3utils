@@ -121,13 +121,9 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         bytes calldata order,
         bytes calldata signature
     ) external onlyRole(OPERATOR_ROLE) nonReentrant whenNotPaused returns (bytes memory ret) {
-        {
-            RouterStorage.Layout storage s = RouterStorage.layout();
-            if (s.adapter[nfpm] == address(0)) revert UnsupportedNfpm();
-            if (!_isHolder(s.farm[nfpm], account, nfpm, tokenId)) revert NotPositionHolder();
-        }
+        bool staked = _checkHolder(account, nfpm, tokenId);
         bytes32 digest = _authorize(account, nfpm, tokenId, order, signature);
-        _validate(nfpm, tokenId, action, actionData, order);
+        _validate(nfpm, tokenId, staked, action, actionData, order);
         ret = _runFlow(account, nfpm, tokenId, action, actionData);
         _finish(account, nfpm, tokenId, action, order, digest);
         emit OrderExecuted(account, digest, nfpm, tokenId, action);
@@ -345,14 +341,27 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         s.expectedNft = bytes32(0);
     }
 
-    /// @dev `account` holds `tokenId` if it owns the NFT or, failing that, the farm reports it staked by `account`.
-    /// The wallet check comes first, so a farm that reverts never blocks a wallet holder.
-    function _isHolder(address farm_, address account, address nfpm, uint256 tokenId) private returns (bool) {
-        if (IERC721(nfpm).ownerOf(tokenId) == account) return true;
-        if (farm_ == address(0)) return false;
+    /// @dev Reverts unless the NFPM is supported and `account` holds `tokenId`; returns whether it is staked.
+    function _checkHolder(address account, address nfpm, uint256 tokenId) private returns (bool staked) {
+        RouterStorage.Layout storage s = RouterStorage.layout();
+        if (s.adapter[nfpm] == address(0)) revert UnsupportedNfpm();
+        bool held;
+        (held, staked) = _holder(s.farm[nfpm], account, nfpm, tokenId);
+        if (!held) revert NotPositionHolder();
+    }
+
+    /// @dev `account` holds `tokenId` if it owns the NFT or, failing that, the farm reports it staked by `account`
+    /// (`staked`). The wallet check comes first, so a farm that reverts never blocks a wallet holder.
+    function _holder(address farm_, address account, address nfpm, uint256 tokenId)
+        private
+        returns (bool held, bool staked)
+    {
+        if (IERC721(nfpm).ownerOf(tokenId) == account) return (true, false);
+        if (farm_ == address(0)) return (false, false);
         (bool ok, bytes memory ret) = farm_.delegatecall(abi.encodeCall(IFarm.isStakedBy, (nfpm, tokenId, account)));
         if (!ok) _bubble(ret);
-        return abi.decode(ret, (bool));
+        staked = abi.decode(ret, (bool));
+        return (staked, staked);
     }
 
     function _setNativeConfig(address weth_, uint8 nativeMode_) private {
@@ -384,10 +393,15 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     }
 
     /// @dev Builds the position view through the NFPM's adapter (delegatecall, as flows do) and `staticcall`s the
-    /// validator with it; a revert bubbles unchanged.
-    function _validate(address nfpm, uint256 tokenId, uint8 action, bytes calldata actionData, bytes calldata order)
-        private
-    {
+    /// validator with it; a revert bubbles unchanged. `reward` is the farm's reward token when `staked`.
+    function _validate(
+        address nfpm,
+        uint256 tokenId,
+        bool staked,
+        uint8 action,
+        bytes calldata actionData,
+        bytes calldata order
+    ) private {
         address validator = _orderValidator;
         if (validator == address(0)) revert NoOrderValidator();
         address adapter_ = RouterStorage.layout().adapter[nfpm];
@@ -400,6 +414,12 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         (ok, ret) = adapter_.delegatecall(abi.encodeCall(IAdapter.poolState, (nfpm, v.position.key)));
         if (!ok) _bubble(ret);
         (v.sqrtPriceX96, v.tick, v.tickSpacing) = abi.decode(ret, (uint160, int24, int24));
+        v.weth = RouterStorage.layout().weth;
+        if (staked) {
+            (ok, ret) = RouterStorage.layout().farm[nfpm].delegatecall(abi.encodeCall(IFarm.rewardToken, ()));
+            if (!ok) _bubble(ret);
+            v.reward = abi.decode(ret, (address));
+        }
         (ok, ret) = validator.staticcall(abi.encodeCall(IOrderValidator.validate, (action, actionData, order, v)));
         if (!ok) _bubble(ret);
     }

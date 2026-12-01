@@ -17,6 +17,9 @@ interface IOrderValidator {
     error NotFullExit();
     error SwapsNotAllowed();
     error RangeMismatch();
+    error MissingPriceRef(address token);
+    error BadPriceRef();
+    error UnpricedRewardSwap();
 
     /// @param action `AutoAction` as uint8
     /// @param actionData the flow's params struct, ABI-encoded (`AdjustRangeParams`, `DecreaseAndSwapParams`, ...)

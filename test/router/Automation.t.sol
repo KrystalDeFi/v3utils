@@ -44,6 +44,11 @@ abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
         return _rebalanceOrder(nfpm, tokenId, true);
     }
 
+    /// @dev Suites with a farm override this to price the farm's reward, which is no pool token.
+    function _rewardRef(OrderV6 memory o, address) internal view virtual returns (OrderV6 memory) {
+        return o;
+    }
+
     /// @dev The order a user would have signed for the flow `data` runs: same kind, same destination token, and for a
     /// rebalance the width and `compoundFees` of the new range.
     function _orderFor(AutoAction action, address nfpm, uint256 tokenId, bytes memory data)
@@ -67,6 +72,7 @@ abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
         } else {
             o = _harvestOrder(nfpm, tokenId, abi.decode(data, (HarvestParams)).destToken, false);
         }
+        if (action == AutoAction.AUTO_COMPOUND || action == AutoAction.AUTO_HARVEST) o = _rewardRef(o, nfpm);
     }
 
     /// @dev The operator runs `action` for `account`, under an order for (`nfpm`, `tokenId`) signed by `key`.
@@ -377,6 +383,11 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
 
     function _flowTokens() internal pure returns (address[] memory) {
         return _tokens3(WETH, USDC_BASE, AERO);
+    }
+
+    /// @dev Prices AERO against WETH so the validator lets the reward be swapped or paid out.
+    function _rewardRef(OrderV6 memory o, address nfpm) internal view override returns (OrderV6 memory) {
+        return _withPriceRef(o, AERO, nfpm, WETH, 0, TS_A);
     }
 
     function _run(uint256 tokenId, AutoAction action, bytes memory data) internal returns (bytes memory) {

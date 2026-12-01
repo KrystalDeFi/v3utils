@@ -31,6 +31,7 @@ contract OrderValidator is IOrderValidator {
         override
     {
         OrderV6 memory o = abi.decode(order, (OrderV6));
+        _checkRefs(o, v);
         uint8 t = o.orderType;
         if (t == OrderV6Enums.ORDER_REBALANCE && action == uint8(AutoAction.AUTO_ADJUST)) {
             _rebalance(abi.decode(actionData, (AdjustRangeParams)), o, v);
@@ -53,7 +54,7 @@ contract OrderValidator is IOrderValidator {
         if (p.compoundFees != o.config.rebalanceConfig.compoundFees) revert CompoundFeesMismatch();
         RebalanceAction memory a = o.config.rebalanceConfig.rebalanceAction;
         _fees(p.gasFeeX64, p.protocolFeeX64, p.performanceFeeX64, a.maxGasProportionX64);
-        _swapsIntoPair(p.swaps, v);
+        _swapsIntoPair(p.swaps, o, v);
         if (
             !RangeCheck.matches(
                     a.gteType,
@@ -88,7 +89,8 @@ contract OrderValidator is IOrderValidator {
         if (o.config.autoExitConfig.action.withdrawOnly) {
             if (p.swaps.length != 0) revert SwapsNotAllowed();
         } else {
-            _toSingleToken(p.swaps, p.destToken, out);
+            _requirePriced(out, o, v);
+            _toSingleToken(p.swaps, p.destToken, out, o, v);
         }
     }
 
@@ -97,7 +99,7 @@ contract OrderValidator is IOrderValidator {
         _fullExit(p, v);
         _exitFees(p, o.config.rangeOrderConfig.action.maxGasProportionX64);
         address want = o.config.rangeOrderConfig.condition.zeroToOne ? v.position.key.token1 : v.position.key.token0;
-        _toSingleToken(p.swaps, p.destToken, want);
+        _toSingleToken(p.swaps, p.destToken, want, o, v);
     }
 
     function _compound(CompoundParams memory p, OrderV6 memory o, PositionView calldata v) private view {
@@ -108,7 +110,7 @@ contract OrderValidator is IOrderValidator {
         ) {
             revert FeeAboveSigned();
         }
-        _swapsIntoPair(p.swaps, v);
+        _swapsIntoPair(p.swaps, o, v);
     }
 
     function _harvest(HarvestParams memory p, OrderV6 memory o, PositionView calldata v) private view {
@@ -116,7 +118,9 @@ contract OrderValidator is IOrderValidator {
         if (o.config.autoHarvestConfig.action.keepAsPaid) {
             if (p.swaps.length != 0) revert SwapsNotAllowed();
         } else {
-            _toSingleToken(p.swaps, p.destToken, o.config.autoHarvestConfig.action.tokenOutAddress);
+            address out = o.config.autoHarvestConfig.action.tokenOutAddress;
+            _requirePriced(out, o, v);
+            _toSingleToken(p.swaps, p.destToken, out, o, v);
         }
         if (
             uint256(p.performanceFeeX64)
@@ -143,19 +147,61 @@ contract OrderValidator is IOrderValidator {
         if (gasFee > g || protocolFee > p || uint256(perfFee) > uint256(g) + p) revert FeeAboveSigned();
     }
 
-    function _swapsIntoPair(SwapParams[] memory swaps, PositionView calldata v) private pure {
+    function _swapsIntoPair(SwapParams[] memory swaps, OrderV6 memory o, PositionView calldata v) private pure {
         address t0 = v.position.key.token0;
         address t1 = v.position.key.token1;
         for (uint256 i; i < swaps.length; ++i) {
             address out = swaps[i].tokenOut;
             if (out != t0 && out != t1) revert WrongSwapToken();
         }
+        _rewardUnswapped(swaps, o, v);
     }
 
-    function _toSingleToken(SwapParams[] memory swaps, address destToken, address want) private pure {
+    function _toSingleToken(
+        SwapParams[] memory swaps,
+        address destToken,
+        address want,
+        OrderV6 memory o,
+        PositionView calldata v
+    ) private pure {
         if (destToken != want) revert WrongDestToken();
         for (uint256 i; i < swaps.length; ++i) {
             if (swaps[i].tokenOut != want) revert WrongSwapToken();
+        }
+        _rewardUnswapped(swaps, o, v);
+    }
+
+    /// @dev Price refs must name a pool token as `pairToken` and a non-pool, non-native token as `token`.
+    function _checkRefs(OrderV6 memory o, PositionView calldata v) private pure {
+        address t0 = v.position.key.token0;
+        address t1 = v.position.key.token1;
+        for (uint256 i; i < o.priceRefs.length; ++i) {
+            address t = o.priceRefs[i].token;
+            address pair = o.priceRefs[i].pairToken;
+            if (t == address(0) || t == t0 || t == t1 || (pair != t0 && pair != t1)) revert BadPriceRef();
+        }
+    }
+
+    /// @dev Pool tokens and ref tokens are priced; native is priced when `weth` is.
+    function _priced(address token, OrderV6 memory o, PositionView calldata v) private pure returns (bool) {
+        if (token == address(0)) token = v.weth;
+        if (token == v.position.key.token0 || token == v.position.key.token1) return true;
+        for (uint256 i; i < o.priceRefs.length; ++i) {
+            if (o.priceRefs[i].token == token) return true;
+        }
+        return false;
+    }
+
+    function _requirePriced(address token, OrderV6 memory o, PositionView calldata v) private pure {
+        if (!_priced(token, o, v)) revert MissingPriceRef(token);
+    }
+
+    /// @dev A farm reward with no price cannot be valued, so it must stay unswapped.
+    function _rewardUnswapped(SwapParams[] memory swaps, OrderV6 memory o, PositionView calldata v) private pure {
+        address r = v.reward;
+        if (r == address(0) || swaps.length == 0 || _priced(r, o, v)) return;
+        for (uint256 i; i < swaps.length; ++i) {
+            if (swaps[i].tokenIn == r) revert UnpricedRewardSwap();
         }
     }
 }

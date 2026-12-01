@@ -129,6 +129,11 @@ contract MockFarm {
     function isStakedBy(address, uint256, address account) external view returns (bool) {
         return account == staker;
     }
+
+    /// @dev The reward token the router passes the validator for a staked position.
+    function rewardToken() external pure returns (address) {
+        return address(0xAEF0);
+    }
 }
 
 /// @dev Farm stand-in (delegatecalled) whose holder check always reverts.

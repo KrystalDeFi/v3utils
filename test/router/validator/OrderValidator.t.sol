@@ -28,6 +28,8 @@ contract OrderValidatorTest is OrderV6Builder {
     address constant T0 = address(0x1000);
     address constant T1 = address(0x2000);
     address constant T2 = address(0x3000);
+    address constant WETH = address(0x4000);
+    address constant RW = address(0x5000); // a farm reward token
     uint256 constant ID = 77;
     uint128 constant LIQ = 1000;
 
@@ -44,6 +46,7 @@ contract OrderValidatorTest is OrderV6Builder {
         pv.sqrtPriceX96 = 2 ** 96;
         pv.tick = 0;
         pv.tickSpacing = 60;
+        pv.weth = WETH;
     }
 
     function _swap(address out) internal pure returns (SwapParams[] memory s) {
@@ -57,6 +60,10 @@ contract OrderValidatorTest is OrderV6Builder {
 
     function _expect(bytes4 sel) internal {
         vm.expectRevert(sel);
+    }
+
+    function _expect(bytes memory err) internal {
+        vm.expectRevert(err);
     }
 
     function _adjust() internal pure returns (AdjustRangeParams memory p) {
@@ -80,6 +87,11 @@ contract OrderValidatorTest is OrderV6Builder {
     function _compoundP() internal pure returns (CompoundParams memory p) {
         p.nfpm = NFPM;
         p.tokenId = ID;
+    }
+
+    /// @dev A non-keepAsPaid harvest order paying `out`, with `out` priced against token0.
+    function _harvestRef(address out) internal view returns (OrderV6 memory) {
+        return _withPriceRef(_harvestOrder(NFPM, ID, out, false), out, NFPM, T0, 3000, 60);
     }
 
     function _harvestP(address dest) internal pure returns (HarvestParams memory p) {
@@ -357,7 +369,7 @@ contract OrderValidatorTest is OrderV6Builder {
         HarvestParams memory p = _harvestP(T2);
         p.swaps = _swap(T2);
         p.performanceFeeX64 = G + P;
-        _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestOrder(NFPM, ID, T2, false), _pv());
+        _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestRef(T2), _pv());
     }
 
     function test_harvest_keepAsPaid_passes() public view {
@@ -373,28 +385,138 @@ contract OrderValidatorTest is OrderV6Builder {
 
     function test_harvest_wrongDest_reverts() public {
         _expect(IOrderValidator.WrongDestToken.selector);
-        _run(AutoAction.AUTO_HARVEST, abi.encode(_harvestP(T0)), _harvestOrder(NFPM, ID, T2, false), _pv());
+        _run(AutoAction.AUTO_HARVEST, abi.encode(_harvestP(T0)), _harvestRef(T2), _pv());
     }
 
     function test_harvest_swapToOtherToken_reverts() public {
         HarvestParams memory p = _harvestP(T2);
         p.swaps = _swap(T1);
         _expect(IOrderValidator.WrongSwapToken.selector);
-        _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestOrder(NFPM, ID, T2, false), _pv());
+        _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestRef(T2), _pv());
     }
 
     function test_harvest_performanceAboveSigned_reverts() public {
         HarvestParams memory p = _harvestP(T2);
         p.performanceFeeX64 = G + P + 1;
         _expect(IOrderValidator.FeeAboveSigned.selector);
-        _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestOrder(NFPM, ID, T2, false), _pv());
+        _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestRef(T2), _pv());
     }
 
     function test_harvest_wrongTarget_reverts() public {
         HarvestParams memory p = _harvestP(T2);
         p.nfpm = address(9);
         _expect(IOrderValidator.WrongTarget.selector);
+        _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestRef(T2), _pv());
+    }
+
+    // ---------- price refs ----------
+
+    function test_exit_outOfPairWithoutRef_reverts() public {
+        DecreaseAndSwapParams memory p = _exitP(LIQ, T2);
+        p.swaps = _swap(T2);
+        _expect(abi.encodeWithSelector(IOrderValidator.MissingPriceRef.selector, T2));
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T2, false), _pv());
+    }
+
+    function test_exit_outOfPairWithRef_passes() public view {
+        DecreaseAndSwapParams memory p = _exitP(LIQ, T2);
+        p.swaps = _swap(T2);
+        OrderV6 memory o = _withPriceRef(_exitOrder(NFPM, ID, T2, false), T2, NFPM, T1, 500, 10);
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), o, _pv());
+    }
+
+    /// Native is priced when weth is a pool token.
+    function test_exit_toNativeWhenWethInPair_passes() public view {
+        PositionView memory pv = _pv();
+        pv.position.key.token1 = WETH;
+        DecreaseAndSwapParams memory p = _exitP(LIQ, address(0));
+        p.swaps = _swap(address(0));
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, address(0), false), pv);
+    }
+
+    function test_exit_toNativeWethUnpriced_reverts() public {
+        DecreaseAndSwapParams memory p = _exitP(LIQ, address(0));
+        _expect(abi.encodeWithSelector(IOrderValidator.MissingPriceRef.selector, address(0)));
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, address(0), false), _pv());
+    }
+
+    function test_exit_toNativeWethRefd_passes() public view {
+        OrderV6 memory o = _withPriceRef(_exitOrder(NFPM, ID, address(0), false), WETH, NFPM, T0, 3000, 60);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, address(0))), o, _pv());
+    }
+
+    function test_exit_withdrawOnlyNeedsNoRef() public view {
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, address(0))), _exitOrder(NFPM, ID, T2, true), _pv());
+    }
+
+    function test_harvest_outOfPairWithoutRef_reverts() public {
+        HarvestParams memory p = _harvestP(T2);
+        p.swaps = _swap(T2);
+        _expect(abi.encodeWithSelector(IOrderValidator.MissingPriceRef.selector, T2));
         _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestOrder(NFPM, ID, T2, false), _pv());
+    }
+
+    function test_priceRef_pairNotInPosition_reverts() public {
+        OrderV6 memory o = _withPriceRef(_compoundOrder(NFPM, ID), T2, NFPM, address(0x7000), 3000, 60);
+        _expect(IOrderValidator.BadPriceRef.selector);
+        _run(AutoAction.AUTO_COMPOUND, abi.encode(_compoundP()), o, _pv());
+    }
+
+    function test_priceRef_tokenIsPoolToken_reverts() public {
+        OrderV6 memory o = _withPriceRef(_compoundOrder(NFPM, ID), T1, NFPM, T0, 3000, 60);
+        _expect(IOrderValidator.BadPriceRef.selector);
+        _run(AutoAction.AUTO_COMPOUND, abi.encode(_compoundP()), o, _pv());
+    }
+
+    function test_priceRef_nativeToken_reverts() public {
+        OrderV6 memory o = _withPriceRef(_compoundOrder(NFPM, ID), address(0), NFPM, T0, 3000, 60);
+        _expect(IOrderValidator.BadPriceRef.selector);
+        _run(AutoAction.AUTO_COMPOUND, abi.encode(_compoundP()), o, _pv());
+    }
+
+    function test_compound_swapsUnpricedReward_reverts() public {
+        PositionView memory pv = _pv();
+        pv.reward = RW;
+        CompoundParams memory p = _compoundP();
+        p.swaps = _swap(T0);
+        p.swaps[0].tokenIn = RW;
+        _expect(IOrderValidator.UnpricedRewardSwap.selector);
+        _run(AutoAction.AUTO_COMPOUND, abi.encode(p), _compoundOrder(NFPM, ID), pv);
+    }
+
+    function test_compound_rewardWithRef_swapPasses() public view {
+        PositionView memory pv = _pv();
+        pv.reward = RW;
+        CompoundParams memory p = _compoundP();
+        p.swaps = _swap(T0);
+        p.swaps[0].tokenIn = RW;
+        OrderV6 memory o = _withPriceRef(_compoundOrder(NFPM, ID), RW, NFPM, T0, 3000, 60);
+        _run(AutoAction.AUTO_COMPOUND, abi.encode(p), o, pv);
+    }
+
+    function test_compound_rewardIsPoolToken_swapPasses() public view {
+        PositionView memory pv = _pv();
+        pv.reward = T0;
+        CompoundParams memory p = _compoundP();
+        p.swaps = _swap(T1);
+        p.swaps[0].tokenIn = T0;
+        _run(AutoAction.AUTO_COMPOUND, abi.encode(p), _compoundOrder(NFPM, ID), pv);
+    }
+
+    function test_harvest_unpricedRewardKeptAsPaid_passes() public view {
+        PositionView memory pv = _pv();
+        pv.reward = RW;
+        _run(AutoAction.AUTO_HARVEST, abi.encode(_harvestP(address(0))), _harvestOrder(NFPM, ID, T2, true), pv);
+    }
+
+    function test_exit_swapsUnpricedReward_reverts() public {
+        PositionView memory pv = _pv();
+        pv.reward = RW;
+        DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
+        p.swaps = _swap(T1);
+        p.swaps[0].tokenIn = RW;
+        _expect(IOrderValidator.UnpricedRewardSwap.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T1, false), pv);
     }
 
     // ---------- type gate ----------
@@ -423,7 +545,7 @@ contract OrderValidatorTest is OrderV6Builder {
         if (t == OrderV6Enums.ORDER_REBALANCE) return _rebalance();
         if (t == OrderV6Enums.ORDER_RANGE_ORDER) return _rangeOrder(NFPM, ID, true);
         if (t == OrderV6Enums.ORDER_AUTO_COMPOUND) return _compoundOrder(NFPM, ID);
-        if (t == OrderV6Enums.ORDER_AUTO_HARVEST) return _harvestOrder(NFPM, ID, T2, false);
+        if (t == OrderV6Enums.ORDER_AUTO_HARVEST) return _harvestRef(T2);
         return _exitOrder(NFPM, ID, T1, false);
     }
 

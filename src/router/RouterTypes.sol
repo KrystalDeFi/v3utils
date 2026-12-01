@@ -60,6 +60,8 @@ struct PositionView {
     uint160 sqrtPriceX96;
     int24 tick;
     int24 tickSpacing;
+    address reward; // the farm's reward token when the position is staked, else address(0)
+    address weth; // the router's wrapped native, for pricing native as weth
 }
 
 struct MintParams {
