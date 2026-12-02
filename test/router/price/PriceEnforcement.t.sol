@@ -226,6 +226,59 @@ contract PriceEnforcementTest is UniV3FlowBase, RunLogs {
         assertGt(_liquidityOf(tokenId), 0, "position untouched");
     }
 
+    /// @dev An adjustRange whose USDC -> WETH swap step is also a sandwich: it executes at the price `push` ticks above
+    /// the pool's, and leaves the pool there (a real swap), before `adjustRange` mints. The push happens AFTER the
+    /// spot gate ran, so the gate cannot see it; only the whole-action value check can. `push == 0`: an honest swap.
+    function _midFlowSandwich(uint256 tokenId, int24 push)
+        internal
+        returns (bytes memory data, bytes memory order, bytes memory sig)
+    {
+        (int24 spot, int24 twap) = IAdapter(adapter).poolTicks(POOL);
+        deal(WETH, address(swapper), 1_000_000 ether);
+        deal(USDC, address(swapper), 1_000_000_000e6);
+        uint256 usdcIn = 2_000e6;
+        AdjustRangeParams memory p = _adjustParams(tokenId);
+        p.swaps = new SwapParams[](1);
+        p.swaps[0] = SwapParams({tokenIn: USDC, amountIn: usdcIn, tokenOut: WETH, amountOutMin: 0, swapData: ""});
+        p.swaps[0].swapData = push == 0
+            ? abi.encodeCall(MockSwapRouter.swapExact, (USDC, usdcIn, WETH, PriceMath.quote(twap, usdcIn, USDC, WETH)))
+            : abi.encodeCall(
+                MockSwapRouter.swapAndPush,
+                (
+                    USDC,
+                    usdcIn,
+                    WETH,
+                    PriceMath.quote(spot + push, usdcIn, USDC, WETH),
+                    POOL,
+                    false,
+                    TickMath.getSqrtRatioAtTick(spot + push)
+                )
+            );
+        data = abi.encode(p);
+        (order, sig) = _signV6(router, aliceKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, tokenId, data));
+    }
+
+    /// @dev A mid-flow push of 6% is caught by the value check (the swap fills 6% short of the TWAP).
+    function test_rebalance_midFlowSandwich_reverts() public {
+        (uint256 tokenId,) = _aliceMints();
+        (bytes memory data, bytes memory order, bytes memory sig) = _midFlowSandwich(tokenId, 600);
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
+        _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
+        assertGt(_liquidityOf(tokenId), 0, "position untouched");
+    }
+
+    /// @dev The honest control passes; and a ~150 tick (1.5%) mid-flow push on a 2000 USDC leg is worth less than the
+    /// signed 1% of the position, so it is within the order's tolerance by design (the bound the guard enforces).
+    function test_rebalance_midFlowSandwich_controlAndSmallPush_pass() public {
+        (uint256 tokenId,) = _aliceMints();
+        uint256 snap = vm.snapshotState();
+        (bytes memory data, bytes memory order, bytes memory sig) = _midFlowSandwich(tokenId, 0);
+        _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
+        vm.revertToState(snap);
+        (data, order, sig) = _midFlowSandwich(tokenId, 150);
+        _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
+    }
+
     // ------------------------------------------------------------------ fresh pool
 
     /// @dev A position on a new pool: the first run only warms the pool (TwapWarming, nothing else changes, the
