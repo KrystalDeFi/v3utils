@@ -30,31 +30,69 @@ library RangeCheck {
 
         int256 minU = (MIN_TICK / s) * s;
         int256 maxU = (MAX_TICK / s) * s;
-        bool clamped = lo == minU || hi == maxU;
         int256 width = int256(hi) - int256(lo);
 
-        if (actionType == OrderV6Enums.ACTION_TICK) {
-            return _widthOk(uint256(t.tickLowerOffset) + uint256(t.tickUpperOffset), s, width, clamped);
-        }
-        if (actionType == OrderV6Enums.ACTION_RATIO) {
-            return _widthOk(r.tickWidth, s, width, clamped);
-        }
+        if (actionType == OrderV6Enums.ACTION_TICK) return _tickOk(t, tick, s, lo, hi);
+        if (actionType == OrderV6Enums.ACTION_RATIO) return _ratioOk(r, tick, s, lo, hi);
         if (actionType == OrderV6Enums.ACTION_PRICE) {
+            // The expected range already carries its own clamp to [minU, maxU]; a range that merely touches a
+            // bound is not exempt from the width rule.
             (int256 loE, int256 hiE) = _expectedPriceRange(p, sqrtPriceX96, s, minU, maxU);
             int256 diff = width - (hiE - loE);
             if (diff < 0) diff = -diff;
-            return clamped || diff <= 2 * s;
+            return diff <= 2 * s;
         }
         return false;
     }
 
-    /// base = max(ceil(w / s) * s, s). Outward rounding of an unaligned anchor adds at most one spacing.
-    function _widthOk(uint256 w, int256 s, int256 width, bool clamped) private pure returns (bool) {
+    /// Expected range [tick - lowerOffset, tick + upperOffset), rounded outward.
+    function _tickOk(TickOffsetAction memory t, int24 tick, int256 s, int24 lo, int24 hi) private pure returns (bool) {
+        int256 minU = (MIN_TICK / s) * s;
+        int256 maxU = (MAX_TICK / s) * s;
+        uint256 allowed = _flags(
+            _floor(int256(tick) - int256(uint256(t.tickLowerOffset)), s) <= minU,
+            _ceil(int256(tick) + int256(uint256(t.tickUpperOffset)), s) >= maxU
+        );
+        return _widthOk(
+            _base(uint256(t.tickLowerOffset) + uint256(t.tickUpperOffset), s),
+            s,
+            int256(hi) - int256(lo),
+            _flags(lo == minU, hi == maxU),
+            allowed
+        );
+    }
+
+    /// The anchor within the width is not fixed: either side may reach up to base + s from the tick.
+    function _ratioOk(TokenRatioAction memory r, int24 tick, int256 s, int24 lo, int24 hi) private pure returns (bool) {
+        int256 minU = (MIN_TICK / s) * s;
+        int256 maxU = (MAX_TICK / s) * s;
+        int256 base = _base(r.tickWidth, s);
+        uint256 allowed = _flags(int256(tick) - base - s <= minU, int256(tick) + base + s >= maxU);
+        return _widthOk(base, s, int256(hi) - int256(lo), _flags(lo == minU, hi == maxU), allowed);
+    }
+
+    function _flags(bool low, bool high) private pure returns (uint256) {
+        return (low ? 1 : 0) | (high ? 2 : 0);
+    }
+
+    /// base = max(ceil(w / s) * s, s).
+    function _base(uint256 w, int256 s) private pure returns (int256 base) {
         uint256 us = uint256(s);
-        int256 base = int256(((w + us - 1) / us) * us);
+        base = int256(((w + us - 1) / us) * us);
         if (base < s) base = s;
-        if (clamped) return width <= base + s;
-        return width == base || width == base + s;
+    }
+
+    /// Outward rounding of an unaligned anchor adds at most one spacing, so width is base or base + s. A narrower
+    /// (clamped) range is accepted only if it touches a bound, and only bounds the EXPECTED range also reaches
+    /// (`allowed`); `touches` and `allowed` are low/high bit flags.
+    function _widthOk(int256 base, int256 s, int256 width, uint256 touches, uint256 allowed)
+        private
+        pure
+        returns (bool)
+    {
+        if (width == base || width == base + s) return true;
+        if (touches == 0 || touches & ~allowed != 0) return false;
+        return width < base;
     }
 
     /// @dev The backend range for a PRICE action: sqrt(p^2 - lo^2) and sqrt(p^2 + hi^2) in token-0-per-base terms,
