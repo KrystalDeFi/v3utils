@@ -1,0 +1,233 @@
+# V3UtilsRouter: trigger-condition check at execution
+
+Status: draft 2026-12-02, awaiting approval. Branch `feat/v3-router-enforcement` (draft PR #66). Builds on
+`2026-11-25-router-order-validation-design.md` ("11-25") and `2026-11-30-router-price-enforcement-design.md`
+("11-30"), and **reverses 11-25 §3's "no trigger condition is checked on-chain"** and the first anti-goal of 11-25 §4
+(see §4 below for what replaces it). Nothing is deployed yet and lp-auto-txn has no v6 integration yet, so the order
+typehash, router storage and backend contract can all still change.
+
+Scope (*my call*): this plan builds the contract side (§6) and the Go-generated parity vectors (§9). The backend items
+in §8 are requirements recorded for the lp-auto-txn v6 integration, which does not exist yet; they are not built here.
+
+## 1. Intent
+
+The off-chain triggerer (lp-auto-txn `service/triggerer/matcher.go`) decides that an order's condition is met, and
+the executor broadcasts later (up to ~2 min per attempt, more when the triggerer lags). If the price has moved back
+by the time the transaction runs, the rebalance or exit is no longer what the user asked for: they pay a swap,
+slippage, gas fee and performance fee for nothing.
+
+The user wants that run to **revert** (2026-12-02): the condition must hold at the price the transaction actually
+executes at. A revert costs the operator one failed transaction (estimated 60–120k gas, mostly caught earlier by
+the executor's simulation); it costs the user nothing.
+
+## 2. Goals
+
+- At execution, the validator checks that the order's trigger condition holds at the pool's current price, for
+  rebalance, auto-exit and range-order runs. Otherwise the run reverts `ConditionNotMet()`.
+- The check compares against **the same reference price the triggerer uses**. For recurring rebalances that
+  reference is recorded on-chain at every automated rebalance (§6.2), and the backend switches to the recorded value.
+- **The check never rejects a run the triggerer would accept at the same price** (§6.4). It may accept a few runs
+  the triggerer would not (≤ 1 tick on `token_ratio`), never the reverse.
+
+## 3. Non-goals
+
+- **`timeBuffer` stays off-chain** (user, 2026-12-02). The pool oracle keeps cumulative ticks, not min/max, so "held
+  out of band for N seconds" cannot be proven on-chain; and a 12 h observation ring is unaffordable on mainnet.
+  On-chain, `timeBuffer` keeps its 11-30 §6.6 meaning only: spacing between recurring rebalances.
+- **Tying the triggered side to the action side.** The triggerer picks the gte or lte action from which side
+  triggered; the validator keeps accepting either (11-25). Possible follow-up; not here.
+- Compound and harvest conditions (fee- or time-based): not price conditions, unchanged.
+- Wick triggers: the contract only sees spot. A `price_offset` trigger fired by a block's high/low that has closed
+  back inside the band reverts, by design (§8 changes the triggerer so it stops firing them).
+
+## 4. Anti-goals
+
+- **A check that disagrees with the triggerer.** If the contract and the triggerer compare against different
+  references or round differently, every trigger near the boundary reverts on every retry, and a recurring
+  rebalance can stay out of range forever. That is worse than one unneeded rebalance. This replaces 11-25 §4's
+  "a check that reverts legitimate automation in normal market movement": reverting when the price has moved back
+  *is* now the intended behaviour; reverting when the triggerer's own condition still holds is the failure.
+- Any router bytecode growth beyond what freed bytes pay for (router is 24,554 B, 22 B under the limit).
+- Any new trust: the reference is written only by the router's own automation path, from the pool's own state.
+
+## 5. Approaches (decided: B)
+
+The hard part is the reference price for `tick_offset` and `price_offset`. The order signs one
+(`condition.sqrtPriceX96`), but after each recurring rebalance lp-auto-txn replaces the child order's reference with
+the pool price it reads when it picks up the new position (`executor/position_mapping_monitor.go`, the
+`order.Config.RebalanceConfig.Condition.SqrtPriceX96 = pool.SqrtPriceX96` loop). That value is never signed. From the
+second recurring run on, the signed reference is stale.
+
+- **A. Derive the reference from the position being closed** (its range minus the signed action's offsets).
+  Rejected (user, 2026-12-02): the backend's reference is the pool price read *after* the rebalance's own swap and
+  after the monitor's delay, not the price the range was built around. On a thin pool or a lagging monitor the two
+  differ by more than any tolerance, so valid rebalances would revert on every retry (anti-goal §4).
+- **B. Record the reference on-chain at each automated rebalance, and make the backend use the recorded value.**
+  Exact: both sides compare against one number. Costs one storage slot per rebalance (~22k gas) and needs router
+  bytes freed. **Chosen** (user, 2026-12-02).
+- **C. Check only what the signed order covers** (root runs, `token_ratio`, range orders, auto-exit) and skip
+  `tick_offset` / `price_offset` on recurring runs after the first. Smallest change, but leaves recurring
+  rebalances, likely the bulk, unprotected. Not chosen.
+
+## 6. Design
+
+### 6.1 What is checked, per order type
+
+All checks use the pool's current `sqrtPriceX96` (`PositionView.sqrtPriceX96`) and
+`tick = TickMath.getTickAtSqrtRatio(sqrtPriceX96)`, which is what the triggerer computes from a candle close
+(`helper.GetTickAtSqrtRatio(close)`). Not `slot0.tick`: the two differ when the price sits exactly on a tick boundary
+after a downward swap.
+
+| Order | Condition | Reference |
+|---|---|---|
+| Rebalance (`AUTO_ADJUST`) | `rebalanceCondition` | §6.3 |
+| Auto-exit | `autoExitConfig.condition` | always the signed `condition.sqrtPriceX96` (the backend never rewrites an exit's reference) |
+| Range order | `zeroToOne ? tick > tickUpper : tick < tickLower` (current position's range) | none |
+
+For a `Condition`, the run passes if **any** of its three sub-conditions matches, as in the Go `conditionMatch`
+(which checks price, tick and ratio sub-conditions regardless of `type`). A sub-condition with both offsets / ratios
+zero never matches (Go: a zero offset disables that side). `CONDITION_NONE` with all zeros therefore never passes,
+matching the triggerer, which never fires it.
+
+Sub-condition semantics, copied from `matcher.go` (strictness matters, §6.4):
+
+- **`tick_offset`** (`getTickLimit`): `refTick = getTickAtSqrtRatio(ref)`. Matches if
+  `gteTickOffset != 0 && tick > refTick + gteTickOffset`, or `lteTickOffset != 0 && tick < refTick - lteTickOffset`.
+- **`price_offset`** (`getPriceLimit`): with `P = ref` (or `2^192 / ref` when `baseToken == 1`),
+  `upper = isqrt(P² + gteOffset²)` (or `MaxUint256` when `gteOffset == 0`) and
+  `lower = isqrt(max(P² − lteOffset², 0))` (or `0` when `lteOffset == 0`), both floor square roots. When
+  `baseToken == 1` both are mapped back with Go's `reversePrice` and swap roles: `reversePrice(x) = 2^192 / x`,
+  except `0` and `MaxUint256`, which map to `MaxUint256 − x` (so "no limit" stays "no limit"). Matches if
+  `sqrtPriceX96 > upperLimit` or `sqrtPriceX96 < lowerLimit`. Go compares the candle's `High` / `Low`; the contract
+  has only spot (§3). Offsets large enough to overflow the squares saturate (upper → no limit reachable, lower → 0),
+  which is exactly what Go's unbounded math yields for any valid price.
+- **`token_ratio`** (`getRatioTickLimit` + `ratioMatch`): on the **current** position's `[tickLower, tickUpper)`,
+  `width = tickUpper − tickLower`, `upperLimit = tickUpper − lteToken0Ratio·width` (if `lteToken0RatioX64 != 0`),
+  `lowerLimit = tickLower + (1 − gteToken0Ratio)·width` (if `gteToken0RatioX64 != 0`). Matches if
+  `tick >= upperLimit` or `tick <= lowerLimit`. Go uses float64 and truncates toward zero; the contract uses the X64
+  values and rounds **toward triggering** (`upperLimit` down, `lowerLimit` up), so it accepts everything Go accepts
+  and at most one extra tick on each side.
+
+A signed reference that is not a valid price (negative `int160`, or outside `MIN_SQRT_RATIO..MAX_SQRT_RATIO`) makes
+the `tick_offset` sub-condition not match, as Go's tick error does; `price_offset` uses the value as Go would. If no
+sub-condition matches, the run reverts `ConditionNotMet`.
+
+**Spot, not TWAP** (*my call*, stated in the 2026-12-02 discussion): the question is whether the price has moved back
+*now*. A TWAP would delay crash stop-losses by up to 60 s. Manipulation: pushing spot out of band to make a run pass
+is still bounded by the 11-30 value check and its spot-vs-TWAP gate; pushing it into band only makes the run revert
+(griefing: one wasted operator transaction, paid for by the attacker's round-trip swap).
+### 6.2 Recording the reference
+
+- **When:** every successful automated `AUTO_ADJUST` of a **recurring** rebalance order (`run.recurring`). An
+  automated `adjustRange` always mints (`CoreModify.adjustRange` sets `mintedTokenId` unconditionally under
+  automation). A one-shot rebalance is not recorded (*my call*, saves ~22k gas): no order can later run on its child
+  with an ancestor's signature, because the one-shot is used and any older rebalance order on the lineage is
+  superseded by it (11-25 supersede by `(seq, signatureTime)`).
+- **What:** the pool's spot `sqrtPriceX96` at the end of the flow (after the swaps and the mint), read through the
+  adapter's `poolState` for the minted position's pool.
+- **Where:** a new append-only `RouterStorage` field, `mapping(bytes32 => uint160) refSqrtPriceX96`, keyed by
+  `keccak256(abi.encode(nfpm, mintedTokenId))` (tokenIds are unique per NFPM, so no account is needed; this also lets
+  the validator side read it without the account).
+- **Who writes it:** `AutomationPrice.check`, which already runs after the flow and before `_finish` clears
+  `mintedTokenId`. Zero router bytes for the write. RouterStorage's doc comment gains this field under "written by
+  the automation library only"; adapters, modules and farms already share the layout and are already fully trusted.
+- **Event:** the library emits `ReferencePriceRecorded(address indexed nfpm, uint256 indexed tokenId, uint160
+  sqrtPriceX96)` from the router's address. This is what the backend reads (§8).
+- *Builder's call:* deleting the closed position's entry in the same run for the gas refund.
+
+### 6.3 Which reference a rebalance uses
+
+- `o.tokenId == tokenId` (the order was signed on the position being rebalanced): the signed
+  `rebalanceCondition.sqrtPriceX96`.
+- Otherwise (signed on an ancestor in the lineage, i.e. a recurring run from the second on): the recorded
+  `refSqrtPriceX96[keccak(nfpm, tokenId)]`. Zero → revert `NoReferencePrice()`. That cannot happen: a target that is
+  not the order's own tokenId must be a lineage descendant (`_checkLineage`, else `NotInLineage`), lineage links only
+  positions minted by automated `AUTO_ADJUST`, and a descendant reachable by an ancestor's rebalance order was minted
+  by a recurring run, which records (§6.2). The router has no earlier deployments.
+
+Why this matches the backend: a recurring child order is created for the minted position with the reference set at
+that point; after §8 that value is exactly the recorded one. An order the user re-signs on a child is signed on the
+target itself, so it uses its own signed reference, as the backend does.
+
+### 6.4 Parity rule
+
+The contract must accept every run the triggerer would accept **at the same price and reference**:
+
+- `tick_offset`, `price_offset`, range order: exact (integer math, same strictness, same floor square roots). The
+  `price_offset` square roots need 512-bit intermediates: `ref²` overflows 256 bits once `ref ≥ 2^128`. The check
+  must not revert for any valid `sqrtPriceX96` (`MIN_SQRT_RATIO` .. `MAX_SQRT_RATIO`).
+- `token_ratio`: lenient by ≤ 1 tick (§6.1).
+- Tests pin this with vectors generated from the Go functions (§9).
+
+### 6.5 Where it runs, and size
+
+- Order in `executeAutomation` is unchanged: `_authorize`, then `_validate` (the condition check is part of it), then
+  `_prepare` (warming). A run whose condition fails reverts before warming, so no observation bump is wasted on it.
+- The check lives in `OrderValidator` (11.4 KB, staticcalled, swappable until `lock()`): no router bytes.
+- The validator needs the recorded reference, which `PositionView` does not carry. Adding a field in the router's
+  `_validate` costs more than the 22 B left. *Recommended:* move `_validate`'s body (the adapter `position` /
+  `poolState` delegatecalls, the farm reward lookup, the validator staticcall) into `AutomationPrice` (7.9 KB), which
+  also fills a new `PositionView.refSqrtPriceX96` from `RouterStorage`. That frees router bytes for this and later
+  work. *Builder's call* if another split frees enough.
+- After the move, the adapter delegatecalls and the validator staticcall run inside the library's delegatecall
+  frame: still the router's context (`address(this)`, storage, `msg.sender` seen by the validator = router).
+- Validator NatSpec ("Trigger conditions ... are not checked") is updated.
+
+### 6.6 Errors
+
+- `ConditionNotMet()`: the condition does not hold at the current price.
+- `NoReferencePrice()`: a lineage descendant with no recorded reference.
+
+## 7. Constraints
+
+- Router ≤ 24,576 B after the change; record the new size in this spec's as-built section.
+- `RouterStorage` stays append-only.
+- No new admin knobs, no new external dependency.
+- `timeBuffer` spacing (11-30 §6.6), the value check and warming are unchanged.
+
+## 8. Backend requirements (lp-auto-txn v6 integration, not built yet)
+
+These are required, not optional: without them the contract and the triggerer compare against different references
+(anti-goal §4).
+
+Router orders are told apart by `SignatureVersion` (the v6 integration adds the version; `matcher.go` has no
+version branch today, so items 1–2 add one).
+
+1. **Recurring child reference from the chain.** For router (v6) orders, `position_mapping_monitor` sets the child
+   order's `RebalanceConfig.Condition.SqrtPriceX96` from the `ReferencePriceRecorded` event of the same transaction,
+   not from `poolManager.GetPools`.
+2. **`price_offset` on close.** For v6 orders, the triggerer evaluates `price_offset` on the candle close instead of
+   High/Low, so it stops firing on wicks the contract will reject.
+3. **`ConditionNotMet` means "not triggered".** Whether in simulation or on-chain: do not mark the order executed or
+   failed, do not count it toward retry limits or alerts, and do not retry the same run; wait for the next trigger
+   (the band state restarts its `timeBuffer` once a close is back in band). Unlike 11-30 §8's `PriceDeviation`,
+   which retries next block. The order must return to the state in which the triggerer evaluates it again
+   (whatever "executing" or cooldown marker the executor set is cleared), so a price that leaves the band again
+   re-fires normally.
+4. Child-order creation for v6 must not depend on reading the price later; if the event is missing (it cannot be,
+   for a successful `AUTO_ADJUST`), fail loudly rather than fall back to `poolManager`.
+
+## 9. Testing
+
+- **Parity vectors:** a Go test in lp-auto-txn (or a small generator next to `matcher.go`) emits JSON vectors from
+  `getTickLimit`, `getPriceLimit` (both `baseToken`s, zero offsets, extreme prices) and `getRatioTickLimit`, each with
+  the expected match at prices on, just inside and just outside every boundary. A forge test reads them
+  (`vm.readFile` + `parseJson`) and asserts: exact agreement for tick/price/range, and for ratio "contract matches
+  whenever Go matches, and differs only within 1 tick". Vectors include `baseToken == 1` with zero offsets (the
+  `reversePrice` sentinels) and offsets ≥ 2^128. Exclude Go's `ratioMatch` nil-position path (it checks `pos == nil`
+  instead of `position == nil`, a latent Go bug, noted for the backend; not a parity target).
+- **Unit:** each sub-condition and side; zero offsets disable a side; `CONDITION_NONE` never passes; any-of-three;
+  `price_offset` at `MIN_SQRT_RATIO` / `MAX_SQRT_RATIO` (no overflow); signed vs recorded reference selection;
+  `NoReferencePrice`; the condition fails → revert before any warming write.
+- **Recording:** an automated rebalance writes the slot and emits the event with the post-flow spot; a second
+  recurring run on the child uses it; a user `execute` rebalance records nothing.
+- **Fork:** a recurring rebalance on Uni v3 (Arbitrum) and Aero (Base): trigger, run, move the price back inside
+  the child's band, the next run reverts `ConditionNotMet`; move it out, it runs.
+- Size: `forge build --sizes` shows the router under the limit.
+
+## 10. Left to the builder
+
+- How to free router bytes (§6.5 recommends moving `_validate` into `AutomationPrice`).
+- The 512-bit square root implementation, given the exactness rule in §6.4.
+- Whether to clear the closed position's reference slot.
+- Exact event and error names.
