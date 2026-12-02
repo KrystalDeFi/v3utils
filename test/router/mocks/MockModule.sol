@@ -63,6 +63,8 @@ contract MockModule {
         uint256 earnAmount0;
         address earnToken1;
         uint256 earnAmount1;
+        address feeToken;
+        uint256 feeAmount;
     }
 
     function _view() private pure returns (ViewStore storage v) {
@@ -104,6 +106,13 @@ contract MockModule {
         v.earnAmount1 = amount1;
     }
 
+    /// @dev One fee the flow fallback reports as sent to the fee taker, as a real flow does through `FlowReport.fee`.
+    function setFee(address token, uint256 amount) external {
+        ViewStore storage v = _view();
+        v.feeToken = token;
+        v.feeAmount = amount;
+    }
+
     /// @dev Reports one earning directly (to show a user `execute` records nothing).
     function earn(address token, uint256 amount) external {
         FlowReport.earned(token, amount);
@@ -111,7 +120,7 @@ contract MockModule {
 
     function earnedLengths() external view returns (uint256, uint256) {
         RouterStorage.Layout storage s = RouterStorage.layout();
-        return (s.earnedTokens.length, s.earnedAmounts.length);
+        return (s.earnedTokens.length + s.feeTokens.length, s.earnedAmounts.length + s.feeAmounts.length);
     }
 
     function ensureObservations(address, PoolKey calldata) external payable returns (address, bool) {
@@ -139,6 +148,7 @@ contract MockModule {
         ViewStore storage v = _view();
         FlowReport.earned(v.earnToken0, v.earnAmount0);
         FlowReport.earned(v.earnToken1, v.earnAmount1);
+        FlowReport.fee(v.feeToken, v.feeAmount);
         return abi.encode(s.automationAccount, s.automationTarget, data);
     }
 }

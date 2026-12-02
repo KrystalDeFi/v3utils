@@ -10,6 +10,7 @@ import {RouterStorage} from "../RouterStorage.sol";
 import {IRouterErrors} from "../IRouterErrors.sol";
 import {IFarm} from "../interfaces/IFarm.sol";
 import {IAdapter} from "../interfaces/IAdapter.sol";
+import {FlowReport} from "./FlowReport.sol";
 import {NativeCurrency} from "./NativeCurrency.sol";
 
 /// @notice Shared building blocks of every core module: the per-call balance ledger, input pulling, fees, the swap
@@ -257,7 +258,10 @@ abstract contract CoreBase is IRouterErrors {
             uint256 fee = FullMath.mulDiv(amounts[i], feeX64, Q64);
             if (fee > _held(l, tokens[i])) revert AmountError();
             feeTokens[i] = InputTokenParams(tokens[i], fee);
-            if (fee != 0) _send(tokens[i], feeTaker, fee);
+            if (fee != 0) {
+                _send(tokens[i], feeTaker, fee);
+                FlowReport.fee(tokens[i], fee);
+            }
         }
     }
 

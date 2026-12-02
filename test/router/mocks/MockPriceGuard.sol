@@ -20,6 +20,9 @@ contract MockPriceGuard {
     uint256 public expMinted;
     bytes32 public expTokensHash;
     bytes32 public expAmountsHash;
+    bytes32 public expFeeTokensHash;
+    bytes32 public expFeeAmountsHash;
+    bool public feesArmed;
 
     function setSnapshotRevert(bytes calldata data) external {
         snapshotRevert = data;
@@ -41,6 +44,13 @@ contract MockPriceGuard {
         expAmountsHash = keccak256(abi.encode(amounts));
     }
 
+    /// @dev Also expects the fees the flow reported (only checked when armed through this).
+    function expectFees(address[] calldata tokens, uint256[] calldata amounts) external {
+        feesArmed = true;
+        expFeeTokensHash = keccak256(abi.encode(tokens));
+        expFeeAmountsHash = keccak256(abi.encode(amounts));
+    }
+
     function snapshot(GuardRequest calldata r, bytes calldata order) external view returns (bytes memory) {
         _bubble(snapshotRevert);
         return abi.encode(keccak256(abi.encode(r)), keccak256(order));
@@ -51,8 +61,10 @@ contract MockPriceGuard {
         bytes calldata order,
         bytes calldata pre,
         uint256 mintedTokenId,
-        address[] calldata earnedTokens,
-        uint256[] calldata earnedAmounts
+        address[] memory earnedTokens,
+        uint256[] memory earnedAmounts,
+        address[] memory feeTokens,
+        uint256[] memory feeAmounts
     ) external view returns (uint256, uint256) {
         _bubble(checkRevert);
         if (keccak256(pre) != keccak256(abi.encode(keccak256(abi.encode(r)), keccak256(order)))) {
@@ -62,6 +74,10 @@ contract MockPriceGuard {
             if (mintedTokenId != expMinted) revert Mismatch("minted");
             if (keccak256(abi.encode(earnedTokens)) != expTokensHash) revert Mismatch("tokens");
             if (keccak256(abi.encode(earnedAmounts)) != expAmountsHash) revert Mismatch("amounts");
+        }
+        if (feesArmed) {
+            if (keccak256(abi.encode(feeTokens)) != expFeeTokensHash) revert Mismatch("feeTokens");
+            if (keccak256(abi.encode(feeAmounts)) != expFeeAmountsHash) revert Mismatch("feeAmounts");
         }
         return (valueIn, valueOut);
     }

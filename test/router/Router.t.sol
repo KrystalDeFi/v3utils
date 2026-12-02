@@ -83,6 +83,7 @@ contract RouterTest is Test, OrderV6Builder {
         router.setModule(MockModule.setMint.selector, address(module));
         router.setModule(MockModule.setReady.selector, address(module));
         router.setModule(MockModule.setEarn.selector, address(module));
+        router.setModule(MockModule.setFee.selector, address(module));
         router.setModule(MockModule.earn.selector, address(module));
         router.setModule(MockModule.earnedLengths.selector, address(module));
         vm.stopPrank();
@@ -1546,6 +1547,23 @@ contract RouterTest is Test, OrderV6Builder {
         router.execute(abi.encodeCall(MockModule.setMint, (R)));
         _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig); // reverts Mismatch unless check saw them and the mint
         (uint256 n, uint256 m) = _earnedLengths();
+        assertEq(n, 0);
+        assertEq(m, 0);
+    }
+
+    function test_auto_feesPassedAndCleared() public {
+        _readyAuto();
+        address[] memory none = new address[](0);
+        uint256[] memory zero = new uint256[](0);
+        address[] memory ft = new address[](1);
+        ft[0] = address(0xF1);
+        uint256[] memory fa = new uint256[](1);
+        fa[0] = 33;
+        router.execute(abi.encodeCall(MockModule.setFee, (ft[0], 33)));
+        guard.expectCheck(0, none, zero);
+        guard.expectFees(ft, fa);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig); // reverts Mismatch unless check saw the fee report
+        (uint256 n, uint256 m) = _earnedLengths(); // counts earned + fee lists
         assertEq(n, 0);
         assertEq(m, 0);
     }

@@ -168,17 +168,21 @@ contract PriceGuard is IPriceGuard {
         bytes calldata order,
         bytes calldata pre,
         uint256 mintedTokenId,
-        address[] calldata earnedTokens,
-        uint256[] calldata earnedAmounts
+        address[] memory earnedTokens,
+        uint256[] memory earnedAmounts,
+        address[] memory feeTokens,
+        uint256[] memory feeAmounts
     ) external view override returns (uint256 valueIn, uint256 valueOut) {
         Pre memory p = abi.decode(pre, (Pre));
         if (keccak256(abi.encode(r)) != p.reqHash || keccak256(order) != p.orderHash) revert GuardMismatch();
-        if (earnedTokens.length != earnedAmounts.length) revert GuardMismatch();
+        if (earnedTokens.length != earnedAmounts.length || feeTokens.length != feeAmounts.length) {
+            revert GuardMismatch();
+        }
 
         (valueIn, valueOut) = _positionValues(r, p, mintedTokenId);
 
         valueIn += _earned(r.weth, p, earnedTokens, earnedAmounts);
-        (uint256 inB, uint256 outB) = _walletDeltas(r, p);
+        (uint256 inB, uint256 outB) = _walletDeltas(r, p, feeTokens, feeAmounts);
         valueIn += inB;
         valueOut += outB;
 
@@ -186,7 +190,7 @@ contract PriceGuard is IPriceGuard {
         if (valueOut << 64 < valueIn * ((1 << 64) - p.tolerance)) revert ValueLoss(valueIn, valueOut);
     }
 
-    function _earned(address weth, Pre memory p, address[] calldata tokens, uint256[] calldata amounts)
+    function _earned(address weth, Pre memory p, address[] memory tokens, uint256[] memory amounts)
         private
         pure
         returns (uint256 v)
@@ -196,9 +200,17 @@ contract PriceGuard is IPriceGuard {
         }
     }
 
-    function _walletDeltas(GuardRequest calldata r, Pre memory p) private view returns (uint256 inV, uint256 outV) {
-        (inV, outV) = _deltas(r, p, r.account, p.accountBal);
-        (uint256 inF, uint256 outF) = _deltas(r, p, r.feeTaker, p.feeTakerBal);
+    /// @dev The account's deltas count in full. The fee taker's balance gain counts only up to the fees the flow
+    /// reported for that token, so anything else that reaches it (a swap paid out to it) is a loss; its decrease
+    /// counts as before. When the fee taker is the account, it is counted once, as the account.
+    function _walletDeltas(GuardRequest calldata r, Pre memory p, address[] memory feeTokens, uint256[] memory feeAmounts)
+        private
+        view
+        returns (uint256 inV, uint256 outV)
+    {
+        (inV, outV) = _deltas(r, p, r.account, p.accountBal, new address[](0), new uint256[](0));
+        if (r.feeTaker == r.account) return (inV, outV);
+        (uint256 inF, uint256 outF) = _deltas(r, p, r.feeTaker, p.feeTakerBal, feeTokens, feeAmounts);
         inV += inF;
         outV += outF;
     }
@@ -228,15 +240,43 @@ contract PriceGuard is IPriceGuard {
         }
     }
 
-    function _deltas(GuardRequest calldata r, Pre memory p, address who, uint256[] memory before)
-        private
-        view
-        returns (uint256 inV, uint256 outV)
-    {
+    /// @dev `capTokens`/`capAmounts` (when non-empty) cap, per token, how much of a balance gain counts.
+    function _deltas(
+        GuardRequest calldata r,
+        Pre memory p,
+        address who,
+        uint256[] memory before,
+        address[] memory capTokens,
+        uint256[] memory capAmounts
+    ) private view returns (uint256 inV, uint256 outV) {
+        bool capped = who != r.account;
         for (uint256 i; i < p.tokens.length; ++i) {
             uint256 b = _bal(r, p.tokens[i], who);
-            if (b > before[i]) outV += _value(r.weth, p, p.tokens[i], b - before[i]);
-            else if (b < before[i]) inV += _value(r.weth, p, p.tokens[i], before[i] - b);
+            if (b > before[i]) {
+                uint256 gain = b - before[i];
+                if (capped) {
+                    uint256 allowed = _reported(r, p.tokens[i], capTokens, capAmounts);
+                    if (gain > allowed) gain = allowed;
+                }
+                outV += _value(r.weth, p, p.tokens[i], gain);
+            } else if (b < before[i]) {
+                inV += _value(r.weth, p, p.tokens[i], before[i] - b);
+            }
+        }
+    }
+
+    /// @dev Sum of the reported amounts of `token`. On an ENSHRINED chain `weth` is native, as in `_bal`.
+    function _reported(GuardRequest calldata r, address token, address[] memory tokens, uint256[] memory amounts)
+        private
+        pure
+        returns (uint256 sum)
+    {
+        bool enshrined = r.nativeMode == RouterStorage.NATIVE_ENSHRINED;
+        if (enshrined && token == r.weth) return 0;
+        for (uint256 i; i < tokens.length; ++i) {
+            address t = tokens[i];
+            if (enshrined && t == r.weth) t = address(0);
+            if (t == token) sum += amounts[i];
         }
     }
 

@@ -35,13 +35,16 @@ interface IPriceGuard {
     /// @notice Spot gate, slippage cap and the pre-run state; the result is passed back to `check`.
     function snapshot(GuardRequest calldata r, bytes calldata order) external view returns (bytes memory pre);
 
-    /// @notice Whole-action value check at the pre-run TWAP prices; returns the values (in position token1).
+    /// @notice Whole-action value check at the pre-run TWAP prices; returns the values (in position token1). The fee
+    /// taker's balance gain counts as value out only up to the fees the flow reported (`feeTokens`/`feeAmounts`).
     function check(
         GuardRequest calldata r,
         bytes calldata order,
         bytes calldata pre,
         uint256 mintedTokenId,
         address[] calldata earnedTokens,
-        uint256[] calldata earnedAmounts
+        uint256[] calldata earnedAmounts,
+        address[] calldata feeTokens,
+        uint256[] calldata feeAmounts
     ) external view returns (uint256 valueIn, uint256 valueOut);
 }

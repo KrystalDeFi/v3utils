@@ -47,6 +47,10 @@ library RouterStorage {
         /// through `FlowReport`; the router passes both to the price guard, then deletes them.
         address[] earnedTokens;
         uint256[] earnedAmounts;
+        /// @dev The fees the flow actually sent to the fee taker under `executeAutomation`, reported through
+        /// `FlowReport.fee`; the price guard credits the fee taker's balance gain only up to these. Deleted after.
+        address[] feeTokens;
+        uint256[] feeAmounts;
     }
 
     function layout() internal pure returns (Layout storage l) {

@@ -73,7 +73,28 @@ contract PriceGuardTest is OrderV6Builder {
         view
         returns (uint256, uint256)
     {
-        return guard.check(r, abi.encode(o), pre, minted, new address[](0), new uint256[](0));
+        return _checkFees(r, o, pre, minted, new address[](0), new uint256[](0));
+    }
+
+    function _checkFees(
+        GuardRequest memory r,
+        OrderV6 memory o,
+        bytes memory pre,
+        uint256 minted,
+        address[] memory feeTokens,
+        uint256[] memory feeAmounts
+    ) internal view returns (uint256, uint256) {
+        return guard.check(r, abi.encode(o), pre, minted, new address[](0), new uint256[](0), feeTokens, feeAmounts);
+    }
+
+    function _fees(address a, uint256 x, address b, uint256 y)
+        internal
+        pure
+        returns (address[] memory t, uint256[] memory v)
+    {
+        t = new address[](2);
+        v = new uint256[](2);
+        (t[0], v[0], t[1], v[1]) = (a, x, b, y);
     }
 
     function _pv(uint128 liq) internal pure returns (uint256) {
@@ -265,7 +286,74 @@ contract PriceGuardTest is OrderV6Builder {
         _check(r, o, pre, 0);
         token0.mint(feeTaker, (a0 * 20) / 1000);
         token1.mint(feeTaker, (a1 * 20) / 1000);
+        // unreported: the fee taker's gain is not credited
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
         _check(r, o, pre, 0);
+        // reported as the fees the flow took: credited
+        (address[] memory ft, uint256[] memory fa) =
+            _fees(address(token0), (a0 * 20) / 1000, address(token1), (a1 * 20) / 1000);
+        _checkFees(r, o, pre, 0, ft, fa);
+    }
+
+    // F2: a swap whose receiver the operator pointed at the fee taker is a loss, not a fee.
+    function test_check_swapOutputToFeeTaker_reverts() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        bytes memory pre = _snap(r, o);
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
+        _setPos(ID, 0);
+        token0.mint(feeTaker, a0);
+        token1.mint(feeTaker, a1);
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
+        _check(r, o, pre, 0);
+        // a small honest fee reported does not cover the diverted output
+        (address[] memory ft, uint256[] memory fa) = _fees(address(token0), a0 / 100, address(token1), a1 / 100);
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
+        _checkFees(r, o, pre, 0, ft, fa);
+    }
+
+    // The credit is per token: a reported token0 fee does not credit a token1 inflow.
+    function test_check_feeCreditIsPerToken() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        bytes memory pre = _snap(r, o);
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
+        _setPos(ID, 0);
+        token0.mint(account, (a0 * 975) / 1000);
+        token1.mint(account, (a1 * 975) / 1000);
+        token0.mint(feeTaker, (a0 * 20) / 1000);
+        token1.mint(feeTaker, (a1 * 20) / 1000);
+        (address[] memory ft, uint256[] memory fa) = _fees(address(token0), a0, address(token0), a0);
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector); // token1 gain not reported
+        _checkFees(r, o, pre, 0, ft, fa);
+    }
+
+    // F2: feeTaker == account counts the account once (its fees are in its own delta).
+    function test_check_feeTakerIsAccount_countedOnce() public {
+        GuardRequest memory r = _req();
+        r.feeTaker = account;
+        OrderV6 memory o = _exit();
+        bytes memory pre = _snap(r, o);
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
+        _setPos(ID, 0);
+        token0.mint(account, (a0 * 975) / 1000);
+        token1.mint(account, (a1 * 975) / 1000);
+        // double counting would credit the 97.5% twice (195%) and pass; counted once it is a loss, even with a report
+        (address[] memory ft, uint256[] memory fa) = _fees(address(token0), a0, address(token1), a1);
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
+        _checkFees(r, o, pre, 0, ft, fa);
+        token0.mint(account, (a0 * 20) / 1000);
+        token1.mint(account, (a1 * 20) / 1000);
+        (uint256 vin, uint256 vout) = _checkFees(r, o, pre, 0, ft, fa);
+        assertApproxEqRel(vout, vin * 995 / 1000, 1e15);
+    }
+
+    function test_check_mismatchedFeeArrays_reverts() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        bytes memory pre = _snap(r, o);
+        vm.expectRevert(IPriceGuard.GuardMismatch.selector);
+        _checkFees(r, o, pre, 0, new address[](1), new uint256[](0));
     }
 
     function test_check_compound_earnings() public {
@@ -279,11 +367,11 @@ contract PriceGuardTest is OrderV6Builder {
         amts[0] = 100e18;
         // delta L worth 99.5 (of the 100 earned) passes; worth 98 reverts
         _setPos(ID, uint128(L0 + (99.5e18 * 1e18) / unit));
-        (uint256 vin,) = guard.check(r, abi.encode(o), pre, 0, toks, amts);
+        (uint256 vin,) = guard.check(r, abi.encode(o), pre, 0, toks, amts, new address[](0), new uint256[](0));
         assertEq(vin, 100e18);
         _setPos(ID, uint128(L0 + (98e18 * 1e18) / unit));
         vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
-        guard.check(r, abi.encode(o), pre, 0, toks, amts);
+        guard.check(r, abi.encode(o), pre, 0, toks, amts, new address[](0), new uint256[](0));
     }
 
     function test_check_earnedOutOfSet_ignored() public view {
@@ -294,7 +382,8 @@ contract PriceGuardTest is OrderV6Builder {
         toks[0] = address(0xB0B);
         uint256[] memory amts = new uint256[](1);
         amts[0] = 100e18;
-        (uint256 vin, uint256 vout) = guard.check(r, abi.encode(o), pre, 0, toks, amts);
+        (uint256 vin, uint256 vout) =
+            guard.check(r, abi.encode(o), pre, 0, toks, amts, new address[](0), new uint256[](0));
         assertEq(vin, 0);
         assertEq(vout, 0);
     }

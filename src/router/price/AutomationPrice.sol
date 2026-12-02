@@ -55,7 +55,7 @@ library AutomationPrice {
     }
 
     /// @notice The guard's whole-action value check, by STATICCALL, with the tokenId the flow minted and what it
-    /// earned (both read from `RouterStorage`); then deletes the earnings. A revert bubbles unchanged. Call before the
+    /// earned and the fees it paid the fee taker (all read from `RouterStorage`); then deletes both lists. A revert bubbles unchanged. Call before the
     /// router's `_finish` clears `mintedTokenId`.
     function check(address guard, bytes memory req, bytes calldata order, bytes memory pre)
         external
@@ -64,11 +64,16 @@ library AutomationPrice {
         RouterStorage.Layout storage s = RouterStorage.layout();
         GuardRequest memory r = abi.decode(req, (GuardRequest));
         (bool ok, bytes memory ret) = guard.staticcall(
-            abi.encodeCall(IPriceGuard.check, (r, order, pre, s.mintedTokenId, s.earnedTokens, s.earnedAmounts))
+            abi.encodeCall(
+                IPriceGuard.check,
+                (r, order, pre, s.mintedTokenId, s.earnedTokens, s.earnedAmounts, s.feeTokens, s.feeAmounts)
+            )
         );
         if (!ok) _bubble(ret);
         delete s.earnedTokens;
         delete s.earnedAmounts;
+        delete s.feeTokens;
+        delete s.feeAmounts;
         (valueIn, valueOut) = abi.decode(ret, (uint256, uint256));
     }
 
