@@ -129,7 +129,8 @@ contract MockModule {
 
     function position(address, uint256 tokenId) external view returns (Position memory) {
         ViewStore storage v = _view();
-        if (tokenId != v.tokenId) revert WrongView();
+        // the position set, or the one the flow reports as minted (the router reads its pool to record the reference)
+        if (tokenId != v.tokenId && (v.mintNext == 0 || tokenId != v.mintNext)) revert WrongView();
         return v.position;
     }
 

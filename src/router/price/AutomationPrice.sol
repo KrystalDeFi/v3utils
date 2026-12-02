@@ -2,7 +2,9 @@
 pragma solidity ^0.8.0;
 pragma abicoder v2;
 
-import {PoolKey, Position} from "../RouterTypes.sol";
+import {PoolKey, Position, PositionView} from "../RouterTypes.sol";
+import {IFarm} from "../interfaces/IFarm.sol";
+import {IOrderValidator} from "../interfaces/IOrderValidator.sol";
 import {RouterStorage} from "../RouterStorage.sol";
 import {IRouterErrors} from "../IRouterErrors.sol";
 import {IAdapter} from "../interfaces/IAdapter.sol";
@@ -29,6 +31,45 @@ library AutomationPrice {
 
     /// @notice A pool the run needs is still growing its oracle history; the run did nothing.
     event TwapWarming(address indexed account, bytes32 indexed digest, address pool);
+
+    /// @notice The recurring rebalance's reference price for `nfpm`'s position `tokenId` was recorded: the pool's
+    /// spot right after the run that minted it.
+    event ReferencePriceRecorded(address indexed nfpm, uint256 indexed tokenId, uint160 sqrtPriceX96);
+
+    /// @notice Builds the position view through the NFPM's adapter (delegatecall, as flows do) and `staticcall`s the
+    /// validator with it; a revert bubbles unchanged. `NoOrderValidator` when `validator` is unset. The view carries
+    /// the recorded reference price of `(nfpm, tokenId)` (0: none) and, when `staked`, the farm's reward token.
+    function validate(
+        address validator,
+        address nfpm,
+        uint256 tokenId,
+        bool staked,
+        uint8 action,
+        bytes calldata actionData,
+        bytes calldata order
+    ) external {
+        if (validator == address(0)) revert IRouterErrors.NoOrderValidator();
+        RouterStorage.Layout storage s = RouterStorage.layout();
+        address adapter_ = s.adapter[nfpm];
+        PositionView memory v;
+        v.nfpm = nfpm;
+        v.tokenId = tokenId;
+        (bool ok, bytes memory ret) = adapter_.delegatecall(abi.encodeCall(IAdapter.position, (nfpm, tokenId)));
+        if (!ok) _bubble(ret);
+        v.position = abi.decode(ret, (Position));
+        (ok, ret) = adapter_.delegatecall(abi.encodeCall(IAdapter.poolState, (nfpm, v.position.key)));
+        if (!ok) _bubble(ret);
+        (v.sqrtPriceX96, v.tick, v.tickSpacing) = abi.decode(ret, (uint160, int24, int24));
+        v.weth = s.weth;
+        v.refSqrtPriceX96 = s.refSqrtPriceX96[keccak256(abi.encode(nfpm, tokenId))];
+        if (staked) {
+            (ok, ret) = s.farm[nfpm].delegatecall(abi.encodeCall(IFarm.rewardToken, ()));
+            if (!ok) _bubble(ret);
+            v.reward = abi.decode(ret, (address));
+        }
+        (ok, ret) = validator.staticcall(abi.encodeCall(IOrderValidator.validate, (action, actionData, order, v)));
+        if (!ok) _bubble(ret);
+    }
 
     /// @notice Makes every pool the run is priced on (the position's, then each `priceRefs` entry) serve a 60 s TWAP.
     /// Emits `TwapWarming` per pool that is not ready yet, and reports whether all are. Builds the guard request
@@ -74,7 +115,25 @@ library AutomationPrice {
         delete s.earnedAmounts;
         delete s.feeTokens;
         delete s.feeAmounts;
+        _recordReference(s, r.nfpm, order, s.mintedTokenId);
         (valueIn, valueOut) = abi.decode(ret, (uint256, uint256));
+    }
+
+    /// @dev A recurring rebalance that minted `minted` records the pool's spot right after the flow as that position's
+    /// reference: the next run of the chain triggers on movement away from it.
+    function _recordReference(RouterStorage.Layout storage s, address nfpm, bytes calldata order, uint256 minted)
+        private
+    {
+        if (minted == 0) return;
+        OrderV6 memory o = abi.decode(order, (OrderV6));
+        if (o.orderType != OrderV6Enums.ORDER_REBALANCE || !o.config.rebalanceConfig.recurring) return;
+        address adapter = s.adapter[nfpm];
+        PoolKey memory key = _positionKey(adapter, nfpm, minted);
+        (bool ok, bytes memory ret) = adapter.delegatecall(abi.encodeCall(IAdapter.poolState, (nfpm, key)));
+        if (!ok) _bubble(ret);
+        (uint160 price,,) = abi.decode(ret, (uint160, int24, int24));
+        s.refSqrtPriceX96[keccak256(abi.encode(nfpm, minted))] = price;
+        emit ReferencePriceRecorded(nfpm, minted, price);
     }
 
     /// @dev Reverts `TooSoon` unless the order's `timeBuffer` (at most `MAX_TIME_BUFFER`) has passed since `lastRun`.

@@ -67,6 +67,9 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     event ValueChecked(address indexed account, bytes32 indexed digest, uint256 valueIn, uint256 valueOut);
     /// @dev Emitted by the `AutomationPrice` library (delegatecalled): declared here so the ABI carries it.
     event TwapWarming(address indexed account, bytes32 indexed digest, address pool);
+
+    /// @dev Emitted by the `AutomationPrice` library (delegatecalled): declared here so the ABI carries it.
+    event ReferencePriceRecorded(address indexed nfpm, uint256 indexed tokenId, uint160 sqrtPriceX96);
     event LockedForever();
     event CancelOrder(address user, bytes32 hash, bytes signature);
 
@@ -465,8 +468,7 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         if (target != address(0) && target.code.length == 0) revert InvalidTarget();
     }
 
-    /// @dev Builds the position view through the NFPM's adapter (delegatecall, as flows do) and `staticcall`s the
-    /// validator with it; a revert bubbles unchanged. `reward` is the farm's reward token when `staked`.
+    /// @dev The order validator's check, through the `AutomationPrice` library (it builds the position view).
     function _validate(
         address nfpm,
         uint256 tokenId,
@@ -475,26 +477,7 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         bytes calldata actionData,
         bytes calldata order
     ) private {
-        address validator = _orderValidator;
-        if (validator == address(0)) revert NoOrderValidator();
-        address adapter_ = RouterStorage.layout().adapter[nfpm];
-        PositionView memory v;
-        v.nfpm = nfpm;
-        v.tokenId = tokenId;
-        (bool ok, bytes memory ret) = adapter_.delegatecall(abi.encodeCall(IAdapter.position, (nfpm, tokenId)));
-        if (!ok) _bubble(ret);
-        v.position = abi.decode(ret, (Position));
-        (ok, ret) = adapter_.delegatecall(abi.encodeCall(IAdapter.poolState, (nfpm, v.position.key)));
-        if (!ok) _bubble(ret);
-        (v.sqrtPriceX96, v.tick, v.tickSpacing) = abi.decode(ret, (uint160, int24, int24));
-        v.weth = RouterStorage.layout().weth;
-        if (staked) {
-            (ok, ret) = RouterStorage.layout().farm[nfpm].delegatecall(abi.encodeCall(IFarm.rewardToken, ()));
-            if (!ok) _bubble(ret);
-            v.reward = abi.decode(ret, (address));
-        }
-        (ok, ret) = validator.staticcall(abi.encodeCall(IOrderValidator.validate, (action, actionData, order, v)));
-        if (!ok) _bubble(ret);
+        AutomationPrice.validate(_orderValidator, nfpm, tokenId, staked, action, actionData, order);
     }
 
     function _bubble(bytes memory ret) private pure {

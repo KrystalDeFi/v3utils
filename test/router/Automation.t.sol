@@ -5,7 +5,9 @@ import {Vm} from "forge-std/Vm.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "v3-periphery/interfaces/INonfungiblePositionManager.sol";
-import {OrderV6} from "../../src/router/order/OrderV6.sol";
+import {TickMath} from "v3-core/libraries/TickMath.sol";
+import {IUniswapV3Pool} from "v3-core/interfaces/IUniswapV3Pool.sol";
+import {OrderV6, OrderV6Enums, Condition} from "../../src/router/order/OrderV6.sol";
 import {OrderValidator} from "../../src/router/validator/OrderValidator.sol";
 import {PriceGuard} from "../../src/router/price/PriceGuard.sol";
 import {IOrderValidator} from "../../src/router/interfaces/IOrderValidator.sol";
@@ -27,7 +29,7 @@ import {
 } from "../../src/router/RouterTypes.sol";
 import {RouterTestBase} from "./RouterTestBase.sol";
 import {UniV3FlowBase} from "./flows/UniV3FlowBase.sol";
-import {AeroFarmBase, ITestGauge} from "./farms/AeroFarmBase.sol";
+import {AeroFarmBase, ITestGauge, ITestPool} from "./farms/AeroFarmBase.sol";
 
 /// @dev Order building, signing and the operator call, shared by the Arbitrum and Base suites.
 abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
@@ -105,6 +107,25 @@ abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
         return router.executeAutomation(account, nfpm, tokenId, uint8(action), actionData, order, signature);
     }
 
+    /// @dev The `ReferencePriceRecorded` logs of `logs` emitted by the router: how many, and the last one's fields.
+    function _recorded(Vm.Log[] memory logs) internal view returns (uint256 n, uint256 tokenId, uint160 price) {
+        bytes32 topic = keccak256("ReferencePriceRecorded(address,uint256,uint160)");
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(router) || logs[i].topics[0] != topic) continue;
+            ++n;
+            tokenId = uint256(logs[i].topics[2]);
+            price = abi.decode(logs[i].data, (uint160));
+        }
+    }
+
+    /// @dev Exactly one record since `vm.recordLogs`, for the minted `tokenId`, at the pool's `spot` right now.
+    function _assertRecorded(uint256 tokenId, uint160 spot) internal {
+        (uint256 n, uint256 id, uint160 price) = _recorded(vm.getRecordedLogs());
+        assertEq(n, 1, "one record");
+        assertEq(id, tokenId, "minted tokenId");
+        assertEq(price, spot, "spot after the flow");
+    }
+
     /// @dev `automationAccount` (slot 8, offset 1, packed after `locked`) and `automationTarget` (slot 9) of the
     /// ERC-7201 layout, as `forge inspect` lays them out.
     function _assertRecordCleared() internal view {
@@ -117,6 +138,10 @@ abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
 /// @notice executeAutomation on an unstaked Uniswap v3 position (Arbitrum fork).
 contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
     uint64 internal constant PERF_FEE_X64 = 1844674407370955161; // 10%
+
+    address internal constant POOL = 0xC6962004f452bE9203591991D15f6b388e09E8D0;
+    uint32 internal constant BAND = 500;
+    uint256 internal constant PUSH_USDC = 6_000_000e6;
 
     uint256 internal aliceKey;
     CoreModify internal coreModify;
@@ -131,6 +156,10 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         _registerModule(ICoreModify.compound.selector, address(coreModify));
         _registerModule(ICoreModify.harvest.selector, address(coreModify));
         _setValidator();
+    }
+
+    function _spot() internal view returns (uint160 price) {
+        (price,,,,,,) = IUniswapV3Pool(POOL).slot0();
     }
 
     function _churn() internal {
@@ -191,14 +220,18 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         (bytes memory order, bytes memory sig) =
             _signV6(router, aliceKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data));
 
+        vm.recordLogs();
         (uint256 r1,) =
             abi.decode(_autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
+        _assertRecordedSpot(r1);
         (uint256 root, uint32 seq) = router.lineage(alice, NFPM, r1);
         assertEq(root, r);
         assertEq(seq, 1);
         data = abi.encode(_adjustParams(r1));
+        vm.recordLogs();
         (uint256 r2,) =
             abi.decode(_autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
+        _assertRecordedSpot(r2);
         (root, seq) = router.lineage(alice, NFPM, r2);
         assertEq(root, r);
         assertEq(seq, 2);
@@ -220,6 +253,75 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         _autoWith(alice, NFPM, r3, AutoAction.AUTO_ADJUST, data, order, sig);
         // the newer order keeps running
         _autoWith(alice, NFPM, r3, AutoAction.AUTO_ADJUST, data, order2, sig2);
+    }
+
+    function _assertRecordedSpot(uint256 tokenId) internal {
+        _assertRecorded(tokenId, _spot());
+    }
+
+    function test_oneShotRebalance_recordsNothing() public {
+        (uint256 r,) = _aliceMints();
+        _churn();
+        bytes memory data = abi.encode(_adjustParams(r));
+        OrderV6 memory o = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
+        o.config.rebalanceConfig.recurring = false;
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.recordLogs();
+        _autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig);
+        (uint256 n,,) = _recorded(vm.getRecordedLogs());
+        assertEq(n, 0, "one-shot: no record");
+    }
+
+    /// @dev Pushes the pool up by buying WETH with `usdc`, lets the 60 s TWAP window pass, and writes an observation
+    /// with a dust swap so the TWAP follows spot (the 11-30 spot-vs-TWAP gate then passes).
+    function _pushUp(uint256 usdc) internal {
+        _poolSwap(trader, USDC, WETH, usdc);
+        vm.warp(block.timestamp + 61);
+        vm.roll(block.number + 1);
+        _poolSwap(trader, USDC, WETH, 10e6);
+        vm.warp(block.timestamp + 61);
+    }
+
+    function _tickOf(uint160 price) internal pure returns (int24) {
+        return TickMath.getTickAtSqrtRatio(price);
+    }
+
+    /// A recurring rebalance triggers on movement away from where the chain last ran: right after a run the price
+    /// has not moved, so the next run reverts; once the price leaves the recorded band it passes.
+    function test_recurring_movedBack_revertsConditionNotMet() public {
+        (uint256 r,) = _aliceMints();
+        _churn();
+        int24 cur = _tickOf(_spot());
+        bytes memory data = abi.encode(_adjustParams(r));
+        OrderV6 memory o = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
+        Condition memory c = o.config.rebalanceConfig.rebalanceCondition;
+        c._type = OrderV6Enums.CONDITION_TICK;
+        c.tokenRatioCondition.lteToken0RatioX64 = 0;
+        c.tokenRatioCondition.gteToken0RatioX64 = 0;
+        c.sqrtPriceX96 = int160(uint160(TickMath.getSqrtRatioAtTick(cur - 1000)));
+        c.tickOffsetCondition.gteTickOffset = BAND;
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+
+        (uint256 r1,) =
+            abi.decode(_autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
+
+        int24 ref1 = _tickOf(_spot()); // the recorded reference: the spot right after run 1
+        data = abi.encode(_adjustParams(r1));
+        vm.expectRevert(IOrderValidator.ConditionNotMet.selector);
+        _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig);
+
+        _pushUp(PUSH_USDC);
+        assertGt(int256(_tickOf(_spot())), int256(ref1) + int256(uint256(BAND)), "price left the band");
+        // the new range must contain the pushed price
+        AdjustRangeParams memory p = _adjustParams(r1);
+        int24 now_ = _tickOf(_spot());
+        p.mint.tickLower = (now_ / 10) * 10 - 1000;
+        p.mint.tickUpper = p.mint.tickLower + 2000;
+        p.mint.deadline = block.timestamp;
+        (uint256 r2,) = abi.decode(
+            _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, abi.encode(p), order, sig), (uint256, uint128)
+        );
+        assertTrue(r2 != r1, "ran after the price left the band");
     }
 
     function test_auto_harvest_unstaked_tradingFees() public {
@@ -385,6 +487,10 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         IERC721(NFPM).setApprovalForAll(address(router), true);
     }
 
+    function _spotA() internal view returns (uint160 price) {
+        (price,,,,,) = ITestPool(POOL_A).slot0();
+    }
+
     function _flowTokens() internal pure returns (address[] memory) {
         return _tokens3(WETH, USDC_BASE, AERO);
     }
@@ -433,13 +539,17 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         bytes memory data = abi.encode(_adjustParams(r, POOL_A, TS_A));
         (bytes memory order, bytes memory sig) =
             _signV6(router, stakerKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data));
+        vm.recordLogs();
         (uint256 r1,) =
             abi.decode(_autoWith(staker, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
         _assertStaked(GAUGE_A, staker, r1);
+        _assertRecorded(r1, _spotA());
         data = abi.encode(_adjustParams(r1, POOL_A, TS_A));
+        vm.recordLogs();
         (uint256 r2,) =
             abi.decode(_autoWith(staker, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
         _assertStaked(GAUGE_A, staker, r2);
+        _assertRecorded(r2, _spotA());
         (uint256 root, uint32 seq) = router.lineage(staker, NFPM, r2);
         assertEq(root, r);
         assertEq(seq, 2);
