@@ -10,6 +10,9 @@ import {AlgebraV1Adapter} from "../../src/router/adapters/AlgebraV1Adapter.sol";
 import {AerodromeAdapter} from "../../src/router/adapters/AerodromeAdapter.sol";
 import {RamsesV3Adapter} from "../../src/router/adapters/RamsesV3Adapter.sol";
 import {AlgebraIntegralAdapter} from "../../src/router/adapters/AlgebraIntegralAdapter.sol";
+import {OrderValidator} from "../../src/router/validator/OrderValidator.sol";
+import {PriceGuard} from "../../src/router/price/PriceGuard.sol";
+import {AutomationPrice} from "../../src/router/price/AutomationPrice.sol";
 import {AeroGaugeFarm} from "../../src/router/farms/AeroGaugeFarm.sol";
 import {ICoreMint} from "../../src/router/interfaces/ICoreMint.sol";
 import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
@@ -83,7 +86,7 @@ contract SelectorsTest is Test {
     }
 
     function _moduleSelectors() internal pure returns (bytes4[] memory s) {
-        s = new bytes4[](6 + 6 + 11);
+        s = new bytes4[](6 + 10 + 11);
         uint256 i;
         // ICoreMint / ICoreModify: the registered flows
         s[i++] = ICoreMint.swapAndMint.selector;
@@ -95,10 +98,14 @@ contract SelectorsTest is Test {
         // IAdapter
         s[i++] = IAdapter.position.selector;
         s[i++] = IAdapter.pool.selector;
+        s[i++] = IAdapter.poolState.selector;
         s[i++] = IAdapter.mint.selector;
         s[i++] = IAdapter.increase.selector;
         s[i++] = IAdapter.decrease.selector;
         s[i++] = IAdapter.collect.selector;
+        s[i++] = IAdapter.ensureObservations.selector;
+        s[i++] = IAdapter.poolTicks.selector;
+        s[i++] = IAdapter.positionView.selector;
         // IFarm
         s[i++] = IFarm.isStakedBy.selector;
         s[i++] = IFarm.canUnstake.selector;
@@ -125,8 +132,9 @@ contract SelectorsTest is Test {
     }
 
     /// @dev Measured on deployed code (immutables included), which is what the 24,576-byte limit applies to; the
-    /// default profile has no `fs_permissions`, so `out/*.json` is not read here. `linkReferences` is checked with
-    /// `jq '.bytecode.linkReferences' out/<C>.sol/<C>.json` (all `{}`).
+    /// default profile has no `fs_permissions`, so `out/*.json` is not read here. The router links one external
+    /// library, `AutomationPrice` (DELEGATECALL-linked; forge auto-deploys and links it here), so its own size is
+    /// checked too; every other contract links nothing (`jq '.bytecode.linkReferences' out/<C>.sol/<C>.json`).
     function test_sizes() public {
         _assertSize("V3UtilsRouter", address(new V3UtilsRouter()).code.length);
         _assertSize("CoreMint", address(new CoreMint()).code.length);
@@ -136,6 +144,9 @@ contract SelectorsTest is Test {
         _assertSize("AerodromeAdapter", address(new AerodromeAdapter(40)).code.length);
         _assertSize("RamsesV3Adapter", address(new RamsesV3Adapter(40)).code.length);
         _assertSize("AlgebraIntegralAdapter", address(new AlgebraIntegralAdapter()).code.length);
+        _assertSize("OrderValidator", address(new OrderValidator(18446744073709551)).code.length);
+        _assertSize("PriceGuard", address(new PriceGuard(200, 922337203685477580)).code.length);
+        _assertSize("AutomationPrice", address(AutomationPrice).code.length);
         _assertSize("AeroGaugeFarm", address(new AeroGaugeFarm(address(0x1), address(0x2), true)).code.length);
     }
 

@@ -13,6 +13,8 @@ import {AerodromeAdapter} from "../src/router/adapters/AerodromeAdapter.sol";
 import {RamsesV3Adapter} from "../src/router/adapters/RamsesV3Adapter.sol";
 import {AlgebraIntegralAdapter} from "../src/router/adapters/AlgebraIntegralAdapter.sol";
 import {AeroGaugeFarm} from "../src/router/farms/AeroGaugeFarm.sol";
+import {OrderValidator} from "../src/router/validator/OrderValidator.sol";
+import {PriceGuard} from "../src/router/price/PriceGuard.sol";
 import {AutoAction} from "../src/router/RouterTypes.sol";
 
 /// @notice Deploys V3UtilsRouter, its two modules, the adapters the chain needs and (with AERO_GAUGE_FACTORY) the Aero
@@ -24,7 +26,7 @@ import {AutoAction} from "../src/router/RouterTypes.sol";
 /// once the deployment is checked.
 /// Env (see sample.env): PRIVATE_KEY, ADMIN, OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER, NATIVE_WETH, NATIVE_MODE
 /// (0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1, aerodrome, ramses or integral)
-/// and optionally AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
+/// OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137, 8453, 42161), and optionally AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
 /// is registered on every `aerodrome` NFPM).
 contract V3UtilsRouterScript is Script {
     struct Deployment {
@@ -32,6 +34,8 @@ contract V3UtilsRouterScript is Script {
         CoreMint coreMint;
         CoreModify coreModify;
         AeroGaugeFarm farm;
+        OrderValidator orderValidator;
+        PriceGuard priceGuard;
     }
 
     struct Aero {
@@ -41,9 +45,16 @@ contract V3UtilsRouterScript is Script {
     }
 
     uint256 internal constant KIND_AERODROME = 2;
+    /// @dev Platform fee cap (5%) the validator adds to a signed gas-proportion cap; see the order-validation spec.
+    uint64 internal constant MAX_PLATFORM_FEE_X64 = 18446744073709551;
+    /// @dev Price guard: 200 ticks (about 2%) spot-vs-TWAP, 5% value slippage (Q64).
+    int24 internal constant MAX_DEVIATION_TICKS = 200;
+    uint64 internal constant MAX_SLIPPAGE_X64 = 922337203685477580;
 
     /// @dev Set by `run`, read back by tests.
     Deployment public deployed;
+    /// @dev Resolved before the broadcast starts, so a bad config fails with nothing sent.
+    uint16 internal observationTarget;
 
     function run() external returns (Deployment memory d) {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
@@ -70,6 +81,8 @@ contract V3UtilsRouterScript is Script {
         );
         (address[] memory nfpms, string[] memory kinds) = _parseAdapters(vm.envString("ADAPTERS"));
 
+        observationTarget = _observationTarget();
+
         vm.startBroadcast(deployerPrivateKey);
 
         address deployer = vm.addr(deployerPrivateKey);
@@ -81,6 +94,10 @@ contract V3UtilsRouterScript is Script {
         d.router.initialize(deployer, operator, withdrawer, swapRouter, feeTaker, weth, nativeMode);
 
         _registerModules(d);
+        d.orderValidator = new OrderValidator(MAX_PLATFORM_FEE_X64);
+        d.router.setOrderValidator(address(d.orderValidator));
+        d.priceGuard = new PriceGuard(MAX_DEVIATION_TICKS, MAX_SLIPPAGE_X64);
+        d.router.setPriceGuard(address(d.priceGuard));
         _registerAdapters(d, nfpms, kinds, aero);
 
         if (admin != deployer) {
@@ -96,6 +113,8 @@ contract V3UtilsRouterScript is Script {
         console.log("V3UtilsRouter:", address(d.router));
         console.log("CoreMint:", address(d.coreMint));
         console.log("CoreModify:", address(d.coreModify));
+        console.log("OrderValidator:", address(d.orderValidator));
+        console.log("PriceGuard:", address(d.priceGuard));
         if (address(d.farm) != address(0)) console.log("AeroGaugeFarm:", address(d.farm));
         console.log("Not locked: call lock() once the deployment is checked.");
     }
@@ -137,13 +156,25 @@ contract V3UtilsRouterScript is Script {
     }
 
     function _deployAdapter(uint256 k) internal returns (address) {
-        // placeholder until the per-chain observation-target table lands (a later task)
-        uint16 target = uint16(vm.envOr("OBSERVATION_TARGET", uint256(40)));
+        uint16 target = observationTarget;
         if (k == 0) return address(new UniV3Adapter(target));
         if (k == 1) return address(new AlgebraV1Adapter());
         if (k == KIND_AERODROME) return address(new AerodromeAdapter(target));
         if (k == 3) return address(new RamsesV3Adapter(target));
         return address(new AlgebraIntegralAdapter());
+    }
+
+    /// @dev Observation cardinality the Uni-like adapters grow a pool's ring to (a TWAP window needs ~1 sample per
+    /// block-time slice over 30 min): per-chain table, others from OBSERVATION_TARGET (must be set, 1..65535).
+    function _observationTarget() internal view returns (uint16) {
+        uint256 id = block.chainid;
+        if (id == 1) return 8;
+        if (id == 10 || id == 137 || id == 8453) return 40;
+        if (id == 56) return 100;
+        if (id == 42161) return 300;
+        uint256 t = vm.envUint("OBSERVATION_TARGET"); // reverts when unset
+        require(t >= 1 && t <= type(uint16).max, "OBSERVATION_TARGET must be 1..65535");
+        return uint16(t);
     }
 
     function _kindIndex(string memory kind) internal pure returns (uint256) {

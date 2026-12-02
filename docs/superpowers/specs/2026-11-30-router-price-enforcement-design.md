@@ -311,4 +311,61 @@ slippage; compound swaps with min 0; mint mins 0); vfat Sickle (slippage "ADVISO
 
 ## 11. As built
 
-(to be filled in)
+Branch `feat/v3-router-enforcement`. Test run at the end of the branch: 474 tests passed, 0 failed, 0 skipped (474 total tests), 38 suites (`FOUNDRY_EVM_VERSION=cancun forge test`); router suite 398 passed (`--match-path "test/router/**"`).
+
+**Deployed (script).** `PriceGuard(200, 922337203685477580)` and `setPriceGuard`; `Deployment.priceGuard`. Uni-like
+adapters (`UniV3Adapter`, `AerodromeAdapter`, `RamsesV3Adapter`) take `constructor(uint16 observationTarget_)` from
+`_observationTarget()`: chain 1 -> 8, 10 -> 40, 56 -> 100, 137 -> 40, 8453 -> 40, 42161 -> 300; any other chain reads
+`OBSERVATION_TARGET` (the script reverts when unset, or when 0 or above 65,535; resolved before the broadcast starts).
+Growth cap is `4 x target`. Algebra V1 and Integral adapters take no target. The router links the external library
+`AutomationPrice`; forge deploys and links it in the broadcast (verification needs
+`--libraries src/router/price/AutomationPrice.sol:AutomationPrice:<addr>`; `Verify.s.sol` now emits it).
+
+**Sizes** (runtime bytes, limit 24,576): V3UtilsRouter 24,554 (22 B margin; unchanged since the task that moved the
+orchestration out), AutomationPrice 7,760, PriceGuard 13,042, OrderValidator 10,949, UniV3Adapter 9,312,
+AerodromeAdapter 8,951, RamsesV3Adapter 8,850, AlgebraV1Adapter 7,775, AlgebraIntegralAdapter 8,062.
+
+**Gas** (`executeAutomation`, fork gas report): AUTO_EXIT honest exit 916,444; AUTO_COMPOUND 1,021,791; AUTO_ADJUST
+(rebalance) up to 1,303,253. One-time cardinality growth (`increaseObservationCardinalityNext`) comes on top for the
+first user or automation touch of a pool.
+
+**Storage.** Router-own: `_priceGuard` (slot 9, packed after `_initialized`) and `_lastRunAt` (slot 10,
+`mapping(bytes32 => uint64)`, key = keccak(account, nfpm, root)). `RouterStorage` appends `address[] earnedTokens` and
+`uint256[] earnedAmounts` after `mintedTokenId`; the router passes them to the guard and deletes them each run.
+
+**Observations layout.** `observations(uint256)` returns `(uint32 blockTimestamp, int56, uint160, bool initialized)`
+on Uni, Slipstream and Ramses alike (confirmed on the Ramses HyperEVM fork); only words 0 and 3 are read, by raw
+`staticcall` (`UniOracleLib`). `slot0` is decoded only up to word 4 because the tail differs across forks.
+
+**Deviations from this spec.**
+- `TWAP_WINDOW = 60` is a constant in `src/router/price/PriceConstants.sol` (with `MAX_TIME_BUFFER = 43200`), shared by
+  router, adapters and guard, not a validator immutable.
+- `weth` reaches the validator as `PositionView.weth`, appended after `reward`.
+- The price orchestration (priceRef decode, pool resolution, `ensureObservations` loop, `TwapWarming`, `GuardRequest`
+  build, the two guard staticcalls, earned arrays) is the external library `AutomationPrice`, DELEGATECALL-linked, to
+  keep the router under the size limit. It writes no router-own storage; `lastRunAt`, `priceGuard` and the calls into
+  the library stay in the router. `TwapWarming` is declared in the router as well, for its ABI.
+- `PriceGuard` does not check `order.tokenId == r.tokenId`: orders name the lineage root and run on minted
+  descendants, and the router enforces lineage. The guard still binds the order hash and the request hash.
+- Extra errors: `GuardMismatch` (snapshot does not match the order/request) and `InvalidPriceRef`. Native `PriceRef`s
+  (`token == address(0)`) are rejected by both guard and validator (`BadPriceRef`), because native would be counted
+  twice when `weth` is in the value set; native is priced as `weth` and counted once.
+- The ring only grows when it is full (`card >= next`), which warming needs; growth is capped at `4 x target`.
+- Algebra Integral pools with no oracle plugin revert `TwapUnavailable(pool)` from `ensureObservations` and never
+  become ready (spec 6.2). Automation on such NFPMs stops (fail closed); manual router flows are unaffected. The
+  Avalanche Integral fixture uses a farming/fee plugin without `getTimepoints`. Product consequence to confirm.
+- A warming run (`TwapWarming`) leaves the order fully unused: one-shot, supersede, lineage and `lastRunAt` untouched.
+- Round-trip quote test (`PriceMath`) uses one tick with base/quote swapped (the plan's version double-inverted).
+- Time-buffer spacing is `min(timeBuffer, MAX_TIME_BUFFER)` after the last recurring run.
+
+**Known limitations.**
+- Same-depth lineage cousin if an account refills an emptied position (see the order-validation spec, section 10).
+- No test pins the user-path swallow of a reverting `ensureObservations` (Integral without an oracle); `_bump`
+  forwards unbounded gas; Integral `ready` is always true when it returns (vestigial); no test of the high-tick
+  (`ratioX128`) quote branch; `PriceGuard` does not guard `feeTaker == account` double-counting and compares only
+  token addresses (not the full `PoolKey`) for a minted position.
+- Verification of the uni, aerodrome and ramses adapters needs `OBSERVATION_TARGET` set to the deployed value.
+
+**Follow-ups for lp-auto-txn / FE (spec 8).** Sign v6 with slippage at or below 5% and `PriceRef`s; treat
+`TwapWarming` as "not run, retry after 60 s"; retry a value-check revert every block; never fire a recurring rebalance
+before the last run + `min(timeBuffer, 12 h)`; gas estimates include the one-time bump.

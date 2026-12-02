@@ -275,4 +275,54 @@ range-calculation test vectors (`util.go` tests) into the validator tests.
 
 ## 10. As built
 
-(to be filled in)
+Branch `feat/v3-router-enforcement`. Test run at the end of the branch: 474 tests passed, 0 failed, 0 skipped (474 total tests), 38 suites (`FOUNDRY_EVM_VERSION=cancun forge test`); router suite 398 passed (`--match-path "test/router/**"`).
+
+**Type strings.** The final v6 EIP-712 types (17 structs plus `PriceRef[] priceRefs` on `Order`, `uint64` slippages and
+`timeBuffer`) are in `test/router/fixtures/order-v6.json` (`types`, a sample `message` and `_expectedDigest`); the
+fixture is the contract with the FE and lp-auto-txn. Domain unchanged: `V3UtilsRouter` / `1` / chainId / router.
+`Order(int64 chainId,address nfpmAddress,uint256 tokenId,uint8 orderType,OrderConfig config,uint64 signatureTime,uint64 expiration,uint256 nonce,PriceRef[] priceRefs)`;
+`PriceRef(address token,address nfpm,address pairToken,uint24 fee,int24 tickSpacing)`.
+
+**Storage.** Router-own regular storage, in order (`forge inspect V3UtilsRouter storageLayout`):
+
+| Slot | Variable | Notes |
+|---|---|---|
+| 0-2 | `_roles`, `_paused`, `_status` | unchanged |
+| 3-4 | `_cancelledOrder`, `_orderUsed` | `OrderAuth` |
+| 5 | `_minNonce` (account => uint256) | `OrderAuth` |
+| 6 | `_orderValidator` | `OrderAuth`; set by ADMIN until `lock()` |
+| 7 | `_link` (key => `Link{uint224 root; uint32 seq}`) | key = keccak(account, nfpm, tokenId) |
+| 8 | `_latest` (key => uint96 `(seq << 64) OR signatureTime`) | key = keccak(account, nfpm, root, orderType) |
+| 9-10 | `_initialized` + `_priceGuard`, `_lastRunAt` | price enforcement, see its spec |
+
+`RouterStorage` appends: `mintedTokenId`, then (price spec) `earnedTokens`, `earnedAmounts`. Nothing reordered.
+
+**Sizes** (`forge build --sizes`, runtime bytes; limit 24,576): V3UtilsRouter 24,554 (22 B margin), CoreMint 14,875,
+CoreModify 16,345, OrderValidator 10,949, PriceGuard 13,042, AutomationPrice 7,760, UniV3Adapter 9,312,
+AerodromeAdapter 8,951, RamsesV3Adapter 8,850, AlgebraV1Adapter 7,775, AlgebraIntegralAdapter 8,062, AeroGaugeFarm 5,673.
+`Selectors.t.sol::test_sizes` covers all of them.
+
+**Gas.** `executeAutomation` figures from the price-enforcement gas report (a run includes the guard snapshot and
+check; see its §11): exit 916,444; compound 1,021,791; rebalance up to 1,303,253 (includes the lineage write).
+
+**Deploy.** `script/V3UtilsRouter.s.sol` deploys `OrderValidator(18446744073709551)` and calls `setOrderValidator`;
+`Deployment.orderValidator` exposes it; `Deploy.t.sol` asserts both.
+
+**Deviations from this spec.**
+- `weth` reaches the validator as `PositionView.weth` (appended after `reward`), not as a `validate()` argument or
+  validator immutable: no signature change, one router storage read.
+- The validator also requires `PriceRef`s for the order's tokens (and refuses `token == address(0)`, `BadPriceRef`),
+  and keeps unpriced rewards unswapped (`UnpricedRewardSwap`): added by the price-enforcement work.
+- Link packs `root` as `uint224` and `latest` as a `uint96` (the spec left packing to the builder); `OrderAuth` lives
+  in `src/router/base/OrderAuth.sol`.
+- The `mintedTokenId` gate is unobservable in tests (`execute` clears it anyway), and the fork `_assertRecordCleared`
+  does not check slot 12.
+
+**Known limitations (parked for the final review).**
+- Lineage `(root, seq)` cannot tell an ancestor from a same-depth cousin. If the account refills an emptied root
+  position itself, a recurring order on it can mint a second child with the same `(root, 1)`, and an order later
+  signed on one child then passes on the other. The "no forks" assumption in §6.3 holds only without user refills.
+  Fix option: refuse AUTO_ADJUST on a position that already has a linked child. Impact is low (needs the account's own
+  refill).
+- A future `signatureTime` can block later re-signs (signer-only harm).
+- `@custom:security` lists in `OrderAuth` lack lineage/supersede; `TokenIdTooLarge` lacks `@dev`.
