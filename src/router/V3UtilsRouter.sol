@@ -174,7 +174,7 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         uint8 action,
         bytes calldata order
     ) private {
-        (uint256 valueIn, uint256 valueOut) = AutomationPrice.check(_priceGuard, run.req, order, run.pre);
+        (uint256 valueIn, uint256 valueOut) = AutomationPrice.check(_priceGuard, run.req, order, run.pre, run.recurring);
         // truncation is safe: a timestamp fits 64 bits for the life of the chain
         // forge-lint: disable-next-line(unsafe-typecast)
         if (run.recurring) _lastRunAt[_spacingKey(account, nfpm, tokenId)] = uint64(block.timestamp);

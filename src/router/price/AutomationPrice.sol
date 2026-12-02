@@ -97,8 +97,9 @@ library AutomationPrice {
 
     /// @notice The guard's whole-action value check, by STATICCALL, with the tokenId the flow minted and what it
     /// earned and the fees it paid the fee taker (all read from `RouterStorage`); then deletes both lists. A revert bubbles unchanged. Call before the
-    /// router's `_finish` clears `mintedTokenId`.
-    function check(address guard, bytes memory req, bytes calldata order, bytes memory pre)
+    /// router's `_finish` clears `mintedTokenId`. A `recurring` run (as `prepare` reported) that minted a position
+    /// records its reference price.
+    function check(address guard, bytes memory req, bytes calldata order, bytes memory pre, bool recurring)
         external
         returns (uint256 valueIn, uint256 valueOut)
     {
@@ -115,18 +116,13 @@ library AutomationPrice {
         delete s.earnedAmounts;
         delete s.feeTokens;
         delete s.feeAmounts;
-        _recordReference(s, r.nfpm, order, s.mintedTokenId);
+        if (recurring && s.mintedTokenId != 0) _recordReference(s, r.nfpm, s.mintedTokenId);
         (valueIn, valueOut) = abi.decode(ret, (uint256, uint256));
     }
 
     /// @dev A recurring rebalance that minted `minted` records the pool's spot right after the flow as that position's
     /// reference: the next run of the chain triggers on movement away from it.
-    function _recordReference(RouterStorage.Layout storage s, address nfpm, bytes calldata order, uint256 minted)
-        private
-    {
-        if (minted == 0) return;
-        OrderV6 memory o = abi.decode(order, (OrderV6));
-        if (o.orderType != OrderV6Enums.ORDER_REBALANCE || !o.config.rebalanceConfig.recurring) return;
+    function _recordReference(RouterStorage.Layout storage s, address nfpm, uint256 minted) private {
         address adapter = s.adapter[nfpm];
         PoolKey memory key = _positionKey(adapter, nfpm, minted);
         (bool ok, bytes memory ret) = adapter.delegatecall(abi.encodeCall(IAdapter.poolState, (nfpm, key)));

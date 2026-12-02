@@ -142,8 +142,11 @@ library TriggerCheck {
     function sqrtDiff(uint256 a, uint256 b) internal pure returns (uint256) {
         if (a >= (1 << 255)) return MAX;
         if (b >= a) return 0;
-        // a^2 - b^2 = (a - b)(a + b); a >= sqrt of it, so a is a valid Newton start from above.
-        return _isqrt(a - b, a + b, 0, 0, a);
+        // a^2 - b^2 = (a - b)(a + b). Start Newton at ceilSqrt(a - b) * ceilSqrt(a + b) >= sqrt((a - b)(a + b)):
+        // far closer than `a` when b ~ a (Newton from `a` took ~100 iterations at b = a - 1). The product is
+        // below 2^256: a - b < 2^255 and a + b < 2^256 give factors below 2^127.5 + 1 and 2^128.
+        uint256 r0 = Math.sqrt(a - b, Math.Rounding.Up) * Math.sqrt(a + b, Math.Rounding.Up);
+        return _isqrt(a - b, a + b, 0, 0, r0);
     }
 
     /// @dev floor(sqrt(p1*q1 + p2*q2)) with the 512-bit sum never materialised.

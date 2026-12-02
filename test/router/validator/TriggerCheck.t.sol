@@ -283,6 +283,59 @@ contract TriggerCheckTest is Test {
         _assertFloorSqrt(r, xh, xl);
     }
 
+    /// @dev b bounded below 2^192 so the hypot result is not saturated.
+    function testFuzz_hypot_exact_bounded(uint192 a, uint192 b) public view {
+        _checkHypot(a, b);
+    }
+
+    function _checkHypot(uint256 a, uint256 b) internal view {
+        uint256 r = h.hypot(a, b);
+        assertTrue(r != type(uint256).max, "not saturated");
+        (uint256 ah, uint256 al) = _mul(a, a);
+        (uint256 bh, uint256 bl) = _mul(b, b);
+        (uint256 xh, uint256 xl) = _add(ah, al, bh, bl);
+        _assertFloorSqrt(r, xh, xl);
+    }
+
+    /// @dev b strictly below a: the non-zero branch is always exercised.
+    function testFuzz_sqrtDiff_exact_belowA(uint192 a, uint256 b) public view {
+        vm.assume(a > 0);
+        _checkSqrtDiff(a, bound(b, 0, uint256(a) - 1));
+    }
+
+    /// @dev b within 2^64 below a (the slow case for a naive Newton start).
+    function testFuzz_sqrtDiff_exact_nearA(uint192 a, uint64 d) public view {
+        vm.assume(a > 0);
+        _checkSqrtDiff(a, uint256(a) - bound(d, 1, a < type(uint64).max ? a : type(uint64).max));
+    }
+
+    function _checkSqrtDiff(uint256 a, uint256 b) internal view {
+        uint256 r = h.sqrtDiff(a, b);
+        (uint256 ah, uint256 al) = _mul(a, a);
+        (uint256 bh, uint256 bl) = _mul(b, b);
+        uint256 xl;
+        uint256 xh;
+        unchecked {
+            xl = al - bl;
+            xh = ah - bh - (al < bl ? 1 : 0);
+        }
+        _assertFloorSqrt(r, xh, xl);
+    }
+
+    /// @dev b ~ a used to take ~100 Newton iterations (52k gas at 2^96, 99k at 2^192).
+    function test_sqrtDiff_nearEqual_isCheap() public view {
+        uint256[3] memory as_ = [uint256(1 << 96), uint256(1 << 160), uint256(1 << 192)];
+        for (uint256 i; i < 3; ++i) {
+            uint256 a = as_[i];
+            uint256 g = gasleft();
+            uint256 r = h.sqrtDiff(a, a - 1);
+            g -= gasleft();
+            assertLt(g, 15_000, "sqrtDiff(a, a-1) gas");
+            _checkSqrtDiff(a, a - 1);
+            assertGt(r, 0);
+        }
+    }
+
     function testFuzz_sqrtDiff_exact(uint192 a, uint256 b) public view {
         uint256 r = h.sqrtDiff(a, b);
         if (r == type(uint256).max) return;
