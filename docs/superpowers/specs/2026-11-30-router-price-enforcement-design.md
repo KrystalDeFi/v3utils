@@ -369,7 +369,14 @@ on Uni, Slipstream and Ramses alike (confirmed on the Ramses HyperEVM fork); onl
 - The ring only grows when it is full (`card >= next`), which warming needs; growth is capped at `4 x target`.
 - Algebra Integral pools with no oracle plugin revert `TwapUnavailable(pool)` from `ensureObservations` and never
   become ready (spec 6.2). Automation on such NFPMs stops (fail closed); manual router flows are unaffected. The
-  Avalanche Integral fixture uses a farming/fee plugin without `getTimepoints`. Product consequence to confirm.
+  Avalanche Integral fixture uses a farming/fee plugin without `getTimepoints`. **Accepted (user, 2026-12-02)** after
+  measuring production: THENA V3 (BSC, `0x643b…`) pools, base and custom-deployer, all serve 60 s `getTimepoints`, so
+  its automation works; Blackhole CL (Avalanche, `0x3fed…`) plugins have no oracle at all, so its automation fails
+  closed, but the Avalanche triggerer showed 0 active orders on all 20 Blackhole pools it saw (all 40 Avalanche orders
+  sit on Uniswap v3 pools; ~3 h log window). Follow-up: the frontend stops offering automation for Blackhole CL
+  positions. If Blackhole later attaches an oracle plugin, automation works with no code change. Pricing such pools
+  from another DEX's pool of the same pair is the path if Blackhole automation is wanted later. Note: a plugin
+  factory's bytecode is not a reliable test (THENA's has no `getTimepoints` selector, yet its pools do); check pools.
 - A warming run (`TwapWarming`) leaves the order fully unused: one-shot, supersede, lineage and `lastRunAt` untouched.
 - Round-trip quote test (`PriceMath`) uses one tick with base/quote swapped (the plan's version double-inverted).
 - Time-buffer spacing is `min(timeBuffer, MAX_TIME_BUFFER)` after the last recurring run.
