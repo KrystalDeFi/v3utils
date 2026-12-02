@@ -106,7 +106,7 @@ Sub-condition semantics, copied from `matcher.go` (strictness matters, §6.4):
   `lowerLimit = tickLower + (1 − gteToken0Ratio)·width` (if `gteToken0RatioX64 != 0`). Matches if
   `tick >= upperLimit` or `tick <= lowerLimit`. Go uses float64 and truncates toward zero; the contract uses the X64
   values and rounds **toward triggering** (`upperLimit` down, `lowerLimit` up), so it accepts everything Go accepts
-  and at most one extra tick on each side.
+  never stricter than Go and at most 2 ticks more lenient on each side (a 2^-24-tick guard toward triggering absorbs Go's float64 and int32 truncation, see §11; exact-integer limits come out 1 tick lenient).
 
 A signed reference that is not a valid price (negative `int160`, or outside `MIN_SQRT_RATIO..MAX_SQRT_RATIO`) makes
 the `tick_offset` sub-condition not match, as Go's tick error does; `price_offset` uses the value as Go would. If no
@@ -156,7 +156,7 @@ The contract must accept every run the triggerer would accept **at the same pric
 - `tick_offset`, `price_offset`, range order: exact (integer math, same strictness, same floor square roots). The
   `price_offset` square roots need 512-bit intermediates: `ref²` overflows 256 bits once `ref ≥ 2^128`. The check
   must not revert for any valid `sqrtPriceX96` (`MIN_SQRT_RATIO` .. `MAX_SQRT_RATIO`).
-- `token_ratio`: lenient by ≤ 1 tick (§6.1).
+- `token_ratio`: never stricter than Go, at most 2 ticks more lenient (§6.1, §11).
 - Tests pin this with vectors generated from the Go functions (§9).
 
 ### 6.5 Where it runs, and size
@@ -165,7 +165,7 @@ The contract must accept every run the triggerer would accept **at the same pric
   `_prepare` (warming). A run whose condition fails reverts before warming, so no observation bump is wasted on it.
 - The check lives in `OrderValidator` (11.4 KB, staticcalled, swappable until `lock()`): no router bytes.
 - The validator needs the recorded reference, which `PositionView` does not carry. Adding a field in the router's
-  `_validate` costs more than the 22 B left. *Recommended:* move `_validate`'s body (the adapter `position` /
+  `_validate` costs more than the 22 B left. *Recommended, and done as recommended (§11):* move `_validate`'s body (the adapter `position` /
   `poolState` delegatecalls, the farm reward lookup, the validator staticcall) into `AutomationPrice` (7.9 KB), which
   also fills a new `PositionView.refSqrtPriceX96` from `RouterStorage`. That frees router bytes for this and later
   work. *Builder's call* if another split frees enough.
@@ -231,3 +231,69 @@ version branch today, so items 1–2 add one).
 - The 512-bit square root implementation, given the exactness rule in §6.4.
 - Whether to clear the closed position's reference slot.
 - Exact event and error names.
+
+## 11. As built
+
+Plan: `docs/superpowers/plans/2026-12-02-router-trigger-check.md`; commits `14ec615..28a4aa6` on `feat/v3-router-enforcement`.
+
+### What was built, and where
+
+- `src/router/validator/TriggerCheck.sol`: pure library. `tickLimits`, `priceLimits` (Go's `reversePrice` sentinels),
+  `ratioLimits`, `conditionMet`, `rangeOrderMet`, plus an exact floor `hypot` / `sqrtDiff` on a 512-bit radicand that
+  is never materialised (integer Newton from above; saturates instead of reverting).
+- `OrderValidator`: `_rebalance` checks target, then condition, then the rest; `_autoExit` always uses the signed
+  reference; `_rangeOrder` uses `rangeOrderMet` after the target check. `_rebalanceRef` picks signed
+  (`o.tokenId == tokenId`, positive only) or recorded (else; `NoReferencePrice` if 0 and any tick/price offset is
+  non-zero). Condition is checked before fees. `IOrderValidator` gains `ConditionNotMet()` and `NoReferencePrice()`.
+- `PositionView.refSqrtPriceX96` (appended last); `RouterStorage.refSqrtPriceX96`, `mapping(bytes32 => uint160)`
+  after `feeAmounts`, keyed `keccak256(abi.encode(nfpm, mintedTokenId))`.
+- `AutomationPrice.validate(validator, nfpm, tokenId, staked, action, actionData, order)`: the old router `_validate`
+  body moved here (the validator is passed in; no router-own storage is touched), filling `refSqrtPriceX96`. The
+  router keeps a one-line private `_validate` wrapper (inlining gave "stack too deep"). `AutomationPrice.check` ends
+  with `_recordReference`: for a recurring rebalance with `mintedTokenId != 0` it reads the minted position's pool
+  spot (adapter `position` then `poolState`), stores it, and emits `ReferencePriceRecorded(address indexed nfpm,
+  uint256 indexed tokenId, uint160 sqrtPriceX96)` (also declared on the router for the ABI). One-shot rebalances
+  record nothing. The closed position's entry is not cleared (§10 builder's call).
+- Tests: `test/router/validator/TriggerCheck.t.sol` (parity against `test/router/fixtures/trigger-parity.json`:
+  256 tick, 588 price, 144 ratio vectors; fuzz of the 512-bit roots), `OrderValidator.t.sol`, `Automation.t.sol`
+  (record per run, one-shot records nothing, moved-back reverts `ConditionNotMet`), `OrderV6Builder`
+  (`_alwaysTriggered` default). The vector generator is `TestWriteRouterParityVectors` in krystal-core-services,
+  branch `feat/router-trigger-parity-vectors` (commit `f84c3ed18`, worktree
+  `~/workspace/krystal/.claude/worktrees/krystal-core-services-trigger-vectors`, not pushed); it calls the Go
+  `getTickLimit` / `getPriceLimit` / `getRatioTickLimit` directly and is skipped unless `ROUTER_PARITY_OUT` is set.
+
+### Measurements
+
+- Runtime sizes (`forge build --sizes`): `V3UtilsRouter` 23,021 B (was 24,554; 1,555 B under the 24,576 limit),
+  `AutomationPrice` 10,278 B, `OrderValidator` 13,469 B.
+- `forge test`: 515 tests, 457 passed, 58 failed (was 487 tests before this plan). All 58 are the known environment
+  set below.
+- Gas: `test_auto_adjust_unstaked` 3,093,494 to 3,142,222 (+48.7k). That covers one recording (adapter reads, cold
+  SSTORE, event) and the extra library delegatecall for `validate`; not isolated further.
+
+### Rulings
+
+- **Ratio guard.** Go uses float64 `1 - g` and int32 truncation, so the exact ceil/floor X64 limits can be 1 tick
+  stricter than Go (Go-verified: g = 0.44, X64 8116567392432202752, tickLower -141600, tickUpper 4000: Go lower
+  -60063, exact -60064). `ratioLimits` therefore adds 2^-24 tick (2^40 in X64 units) toward triggering on both limits.
+  Result: never stricter than Go, at most 2 ticks more lenient; exact-integer limits (e.g. 300) come out 1 tick
+  lenient (299). Both Go-verified cases are regression tests (`test_ratio_goFloatRegression`).
+- **Reference domain.** A reference is valid for `price_offset` when `0 < ref < 2^160`; for `tick_offset` it must
+  additionally lie in `[MIN_SQRT_RATIO, MAX_SQRT_RATIO)`. This matches Go, whose `GetTickAtSqrtRatio` errors at 0 and
+  at `MAX_SQRT_RATIO` (the fixture has `ok=false` for both). An invalid reference makes that sub-condition not match.
+- **Accepted divergence.** Go wraps tick offsets of 2^31 or more through int32; the contract does not mirror that. The
+  contract is stricter only for absurd offsets.
+- Condition checks run before warming (§6.5) and before fees; `WrongTarget` still comes first.
+
+### Known environment issue
+
+The Aero/Ramses staked fork suites on Base/OP (`AutomationStakedTest`, `AerodromeAdapterTest`, `RamsesV3AdapterTest`,
+`AeroGaugeFarmTest`, `StakedTest`, `StakedOpTest`, `PriceEnforcementAeroTest`) fail in `setUp` with
+`EvmError: NotActivated` on the pre-change tree too (local forge 1.7.1 against the pinned fork blocks). The staked
+recording assertions in `test_recurringRebalanceChain_staked` compile but have not run. The Arbitrum Uni v3 suites
+(`AutomationUnstakedTest`, 15 tests) pass and cover the recording end to end.
+
+### Formatting
+
+`forge fmt --check` is clean on every file this plan touched. It still reports `src/router/price/PriceGuard.sol`
+and `test/integration/SurchargeToken.t.sol`, which predate this plan and were left alone.

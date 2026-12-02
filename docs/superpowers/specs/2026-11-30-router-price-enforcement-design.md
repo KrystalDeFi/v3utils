@@ -212,6 +212,8 @@ No trigger is checked on-chain (11-25 §3), so without a bound a compromised ope
 in every block, each run losing up to the tolerance on the whole position (at 1%, ~70 runs take half of it: under
 3 minutes on Base). The bound is the spacing the user's signed `timeBuffer` already implies.
 
+*Update 2026-12-02: the trigger is now checked on-chain at execution (`2026-12-02-router-trigger-check-design.md`); this spacing bound still applies on top of it.*
+
 - **Rule:** for a **recurring rebalance**, require
   `block.timestamp >= lastRunAt[keccak(account, nfpm, lineageRoot)] + min(timeBuffer, 12 h)`, else revert
   `TooSoon()`; after a successful run, `lastRunAt = block.timestamp`. Keyed by lineage root, so the new tokenIds that

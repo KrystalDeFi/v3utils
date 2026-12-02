@@ -44,6 +44,7 @@ Two user ideas drive the design:
   included. The backend evaluates them on candle highs/lows/closes with a `timeBuffer` history and never re-checks at
   broadcast (up to ~2 min later per attempt), so a spot re-check would revert on any retrace. A forged trigger can
   only rebalance or exit early, under params the user signed.
+  *Superseded 2026-12-02: the trigger is now checked at execution, see `2026-12-02-router-trigger-check-design.md`.*
 - Backend and frontend work for v6 (typed data, `version/v6` sig helper, lineage events consumer). Listed in §8 as
   follow-ups; not built here.
 - Lineage for manual (user `execute`) rebalances. As today in lp-auto-txn (only automation `ChangeRange` /
