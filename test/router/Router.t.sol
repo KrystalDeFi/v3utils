@@ -1356,6 +1356,39 @@ contract RouterTest is Test, OrderV6Builder {
         assertEq(seq, 0);
     }
 
+    /// @dev The recorded reference price of `(nfpm, id)`: RouterStorage slot offset 17 is `refSqrtPriceX96`.
+    function _refRecord(uint256 id) internal view returns (uint256) {
+        bytes32 key = keccak256(abi.encode(address(nfpm), id));
+        return uint256(vm.load(address(router), keccak256(abi.encode(key, uint256(RouterStorage.SLOT) + 17))));
+    }
+
+    function _recordedCount() internal returns (uint256 n) {
+        bytes32 topic = keccak256("ReferencePriceRecorded(address,uint256,uint160)");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(router) && logs[i].topics[0] == topic) ++n;
+        }
+    }
+
+    function test_userAdjustRange_recordsNoReference() public {
+        _readyAuto();
+        router.execute(abi.encodeCall(MockModule.setMint, (R + 1)));
+        vm.recordLogs();
+        router.execute(abi.encodePacked(ICoreModify.adjustRange.selector)); // user-initiated: not under executeAutomation
+        assertEq(_recordedCount(), 0, "no ReferencePriceRecorded");
+        assertEq(_refRecord(R + 1), 0, "no record written");
+    }
+
+    /// @dev Positive control for the test above: the same mint under an automated recurring rebalance records.
+    function test_recurringAutoAdjust_recordsReference() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        vm.recordLogs();
+        _runOn(alice, aliceKey, R, _rebal(R), AutoAction.AUTO_ADJUST, R + 1);
+        assertEq(_recordedCount(), 1, "one ReferencePriceRecorded");
+        assertEq(_refRecord(R + 1), 79228162514264337593543950336, "record written");
+    }
+
     // ------------------------------------------------------------------ price enforcement
 
     function _recurring(uint64 timeBuffer) internal view returns (OrderV6 memory o) {
