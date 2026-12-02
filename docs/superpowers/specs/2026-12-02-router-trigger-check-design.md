@@ -27,7 +27,7 @@ the executor's simulation); it costs the user nothing.
 - The check compares against **the same reference price the triggerer uses**. For recurring rebalances that
   reference is recorded on-chain at every automated rebalance (§6.2), and the backend switches to the recorded value.
 - **The check never rejects a run the triggerer would accept at the same price** (§6.4). It may accept a few runs
-  the triggerer would not (≤ 1 tick on `token_ratio`), never the reverse.
+  the triggerer would not (at most 2 ticks on `token_ratio`), never the reverse.
 
 ## 3. Non-goals
 
@@ -105,17 +105,29 @@ Sub-condition semantics, copied from `matcher.go` (strictness matters, §6.4):
   `width = tickUpper − tickLower`, `upperLimit = tickUpper − lteToken0Ratio·width` (if `lteToken0RatioX64 != 0`),
   `lowerLimit = tickLower + (1 − gteToken0Ratio)·width` (if `gteToken0RatioX64 != 0`). Matches if
   `tick >= upperLimit` or `tick <= lowerLimit`. Go uses float64 and truncates toward zero; the contract uses the X64
-  values and rounds **toward triggering** (`upperLimit` down, `lowerLimit` up), so it accepts everything Go accepts
-  never stricter than Go and at most 2 ticks more lenient on each side (a 2^-24-tick guard toward triggering absorbs Go's float64 and int32 truncation, see §11; exact-integer limits come out 1 tick lenient).
+  values and rounds **toward triggering** (`upperLimit` down, `lowerLimit` up), so it accepts everything Go accepts.
+  It is never stricter than Go and at most 2 ticks more lenient on each side: a 2^-24-tick guard toward triggering
+  absorbs Go's float64 and int32 truncation (see §11), and exact-integer limits come out 1 tick lenient.
 
 A signed reference that is not a valid price (negative `int160`, or outside `MIN_SQRT_RATIO..MAX_SQRT_RATIO`) makes
-the `tick_offset` sub-condition not match, as Go's tick error does; `price_offset` uses the value as Go would. If no
-sub-condition matches, the run reverts `ConditionNotMet`.
+the `tick_offset` sub-condition not match, as Go's tick error does. For `price_offset` a reference of zero or a
+negative one never matches on-chain (valid means `0 < ref < 2^160`), whereas Go evaluates a zero reference (upper =
+`gteOffset`) and `|ref|` for a negative one: **the contract is stricter here.** Accepted (controller ruling,
+2026-12-02): such orders are invalid, and the backend and frontend must reject them (§8 item 5). If no sub-condition
+matches, the run reverts `ConditionNotMet`.
 
 **Spot, not TWAP** (*my call*, stated in the 2026-12-02 discussion): the question is whether the price has moved back
 *now*. A TWAP would delay crash stop-losses by up to 60 s. Manipulation: pushing spot out of band to make a run pass
 is still bounded by the 11-30 value check and its spot-vs-TWAP gate; pushing it into band only makes the run revert
 (griefing: one wasted operator transaction, paid for by the attacker's round-trip swap).
+
+**Recorded reference not TWAP-checked** (controller ruling, 2026-12-02: documented and accepted). The reference
+recorded by §6.2 is the post-flow spot and is not compared with the TWAP. A front-run inside the pre-flow spot gate
+(up to `maxDeviationTicks`), or the flow's own swap impact (bounded only by the signed slippage in value), can skew
+it. A user whose tick or price offset is smaller than that skew can then see the next run fire early once its
+`timeBuffer` has passed. Funds stay within the signed caps, and the chain cannot get stuck, because the backend reads
+the same event. Alternative not taken: record a TWAP-clamped spot (about 20k gas more per run).
+
 ### 6.2 Recording the reference
 
 - **When:** every successful automated `AUTO_ADJUST` of a **recurring** rebalance order (`run.recurring`). An
@@ -138,12 +150,17 @@ is still bounded by the 11-30 value check and its spot-vs-TWAP gate; pushing it 
 ### 6.3 Which reference a rebalance uses
 
 - `o.tokenId == tokenId` (the order was signed on the position being rebalanced): the signed
-  `rebalanceCondition.sqrtPriceX96`.
+  `rebalanceCondition.sqrtPriceX96` (valid only when positive, §6.1).
 - Otherwise (signed on an ancestor in the lineage, i.e. a recurring run from the second on): the recorded
   `refSqrtPriceX96[keccak(nfpm, tokenId)]`. Zero → revert `NoReferencePrice()`. That cannot happen: a target that is
   not the order's own tokenId must be a lineage descendant (`_checkLineage`, else `NotInLineage`), lineage links only
   positions minted by automated `AUTO_ADJUST`, and a descendant reachable by an ancestor's rebalance order was minted
   by a recurring run, which records (§6.2). The router has no earlier deployments.
+
+**Tie hole (accepted, backend rule in §8 item 6).** Supersede is strict on `(seq, signatureTime)` (11-25). A one-shot
+and a recurring rebalance signed on the same ancestor in the same second therefore both stay live. If the one-shot
+runs first, it mints an unrecorded child (§6.2), and the recurring order then reverts `NoReferencePrice` on it. The
+backend must refuse two rebalance signatures on one lineage in the same second.
 
 Why this matches the backend: a recurring child order is created for the minted position with the reference set at
 that point; after §8 that value is exactly the recorded one. An order the user re-signs on a child is signed on the
@@ -204,8 +221,16 @@ version branch today, so items 1–2 add one).
    which retries next block. The order must return to the state in which the triggerer evaluates it again
    (whatever "executing" or cooldown marker the executor set is cleared), so a price that leaves the band again
    re-fires normally.
-4. Child-order creation for v6 must not depend on reading the price later; if the event is missing (it cannot be,
-   for a successful `AUTO_ADJUST`), fail loudly rather than fall back to `poolManager`.
+4. Child-order creation for v6 recurring `AUTO_ADJUST` runs must not depend on reading the price later; if the event
+   is missing (it cannot be, for a successful recurring `AUTO_ADJUST`), fail loudly rather than fall back to
+   `poolManager`. A one-shot run records nothing and creates no recurring child.
+5. **Reject orders whose signed `rebalanceCondition.sqrtPriceX96` is zero or negative** (§6.1): on-chain a `price_offset`
+   never matches on such a reference, while the Go matcher would evaluate it.
+6. **One rebalance signature per lineage per second.** Refuse a second rebalance signature on a lineage in the same
+   second as an earlier one (§6.3 tie hole).
+7. **Reference rule for v6 rebalance rows.** A v6 rebalance row's reference is the signed one when the signed order's
+   `tokenId` equals the row's position, else the recorded one (the `ReferencePriceRecorded` event), as the contract
+   does (§6.3).
 
 ## 9. Testing
 
@@ -213,14 +238,14 @@ version branch today, so items 1–2 add one).
   `getTickLimit`, `getPriceLimit` (both `baseToken`s, zero offsets, extreme prices) and `getRatioTickLimit`, each with
   the expected match at prices on, just inside and just outside every boundary. A forge test reads them
   (`vm.readFile` + `parseJson`) and asserts: exact agreement for tick/price/range, and for ratio "contract matches
-  whenever Go matches, and differs only within 1 tick". Vectors include `baseToken == 1` with zero offsets (the
+  whenever Go matches, and differs only within 2 ticks". Vectors include `baseToken == 1` with zero offsets (the
   `reversePrice` sentinels) and offsets ≥ 2^128. Exclude Go's `ratioMatch` nil-position path (it checks `pos == nil`
   instead of `position == nil`, a latent Go bug, noted for the backend; not a parity target).
 - **Unit:** each sub-condition and side; zero offsets disable a side; `CONDITION_NONE` never passes; any-of-three;
   `price_offset` at `MIN_SQRT_RATIO` / `MAX_SQRT_RATIO` (no overflow); signed vs recorded reference selection;
   `NoReferencePrice`; the condition fails → revert before any warming write.
 - **Recording:** an automated rebalance writes the slot and emits the event with the post-flow spot; a second
-  recurring run on the child uses it; a user `execute` rebalance records nothing.
+  recurring run on the child uses it; a user `execute` rebalance or adjust records nothing.
 - **Fork:** a recurring rebalance on Uni v3 (Arbitrum) and Aero (Base): trigger, run, move the price back inside
   the child's band, the next run reverts `ConditionNotMet`; move it out, it runs.
 - Size: `forge build --sizes` shows the router under the limit.
@@ -234,7 +259,7 @@ version branch today, so items 1–2 add one).
 
 ## 11. As built
 
-Plan: `docs/superpowers/plans/2026-12-02-router-trigger-check.md`; commits `14ec615..28a4aa6` on `feat/v3-router-enforcement`.
+Plan: `docs/superpowers/plans/2026-12-02-router-trigger-check.md`; commits from `14ec615` on `feat/v3-router-enforcement`.
 
 ### What was built, and where
 
@@ -264,12 +289,18 @@ Plan: `docs/superpowers/plans/2026-12-02-router-trigger-check.md`; commits `14ec
 
 ### Measurements
 
-- Runtime sizes (`forge build --sizes`): `V3UtilsRouter` 23,021 B (was 24,554; 1,555 B under the 24,576 limit),
-  `AutomationPrice` 10,278 B, `OrderValidator` 13,469 B.
-- `forge test`: 515 tests, 457 passed, 58 failed (was 487 tests before this plan). All 58 are the known environment
-  set below.
-- Gas: `test_auto_adjust_unstaked` 3,093,494 to 3,142,222 (+48.7k). That covers one recording (adapter reads, cold
-  SSTORE, event) and the extra library delegatecall for `validate`; not isolated further.
+- Runtime sizes (`forge build --sizes`): `V3UtilsRouter` 23,036 B (was 24,554; 1,540 B under the 24,576 limit),
+  `AutomationPrice` 10,255 B, `OrderValidator` 13,611 B.
+- `FOUNDRY_EVM_VERSION=cancun forge test` (see "Running the fork suites"): 39 suites, 521 tests, 521 passed, 0 failed.
+- Gas, per automated recurring `executeAutomation`: **+55.3k** versus the pre-plan tree (d340c42), measured as the trace
+  gas of the router's `executeAutomation` call in `test_auto_adjust_unstaked` (`FOUNDRY_EVM_VERSION=cancun forge test
+  --match-path test/router/Automation.t.sol --match-test test_auto_adjust_unstaked -vvvv`): 1,776,344 at d340c42
+  against 1,831,660 at the final tree. (The test's own gas, which nets refunds, is 3,088,087 against 3,132,609, +44.5k.)
+  Breakdown: recording about 43.6k (minted `position` read 8.9k, `poolState` 6.2k, cold SSTORE 22.1k, LOG about 1.8k,
+  about 4.6k of delegatecall hops), the validate path +11.3k (`TriggerCheck` about 6.3k, library hop about 5k). The
+  final-review wave removed a 12.3k `OrderV6` re-decode from `check` (the router now passes `run.recurring` in; the
+  delta was +67.3k before), and `sqrtDiff` now starts Newton at `ceilSqrt(a - b) * ceilSqrt(a + b)` (b near a took up
+  to about 100 iterations, 52k to 99k gas; now under 15k, see `test_sqrtDiff_nearEqual_isCheap`).
 
 ### Rulings
 
@@ -285,13 +316,22 @@ Plan: `docs/superpowers/plans/2026-12-02-router-trigger-check.md`; commits `14ec
   contract is stricter only for absurd offsets.
 - Condition checks run before warming (§6.5) and before fees; `WrongTarget` still comes first.
 
-### Known environment issue
+### Running the fork suites
 
-The Aero/Ramses staked fork suites on Base/OP (`AutomationStakedTest`, `AerodromeAdapterTest`, `RamsesV3AdapterTest`,
-`AeroGaugeFarmTest`, `StakedTest`, `StakedOpTest`, `PriceEnforcementAeroTest`) fail in `setUp` with
-`EvmError: NotActivated` on the pre-change tree too (local forge 1.7.1 against the pinned fork blocks). The staked
-recording assertions in `test_recurringRebalanceChain_staked` compile but have not run. The Arbitrum Uni v3 suites
-(`AutomationUnstakedTest`, 15 tests) pass and cover the recording end to end.
+The Base/OP staked fork suites (`AutomationStakedTest`, `AerodromeAdapterTest`, `RamsesV3AdapterTest`,
+`AeroGaugeFarmTest`, `StakedTest`, `StakedOpTest`, `PriceEnforcementAeroTest`) need the Cancun EVM. `forge` resolves
+`evm_version = london` for solc 0.8.15 (`foundry.toml` is deliberately unchanged: the deploy and verify profiles
+depend on it), so under the default they fail in `setUp` with `EvmError: NotActivated`. Run the full suite as
+`FOUNDRY_EVM_VERSION=cancun forge test`: 39 suites, 521 tests, all passing, including the staked recording assertions
+in `test_recurringRebalanceChain_staked`. `test_recurring_movedBack_revertsConditionNotMet` runs on the Arbitrum Uni v3
+suite only: porting it to the Aero suite needs a Slipstream pool swap helper and recalibrated push sizes and TWAP
+warm-up, which is more than a small change to the shared harness.
+
+### Follow-ups
+
+Drop the redundant `position(minted)` read in recording (about 9k per run); a chain-keyed record and clearing stale
+per-position entries; Go-generated decision vectors beyond the current parity fixture; and the backend items in §8,
+all before v6 recurring rebalances are enabled in production.
 
 ### Formatting
 
