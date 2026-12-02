@@ -17,6 +17,8 @@ interface IOrderValidator {
     error NotFullExit();
     error SwapsNotAllowed();
     error RangeMismatch();
+    error ConditionNotMet();
+    error NoReferencePrice();
     error MissingPriceRef(address token);
     error BadPriceRef();
     error UnpricedRewardSwap();

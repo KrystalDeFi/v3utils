@@ -1037,7 +1037,7 @@ contract RouterTest is Test, OrderV6Builder {
         p.key.fee = 3000;
         p.key.tickSpacing = 60;
         _setView(p, 4295128740, -42, 60);
-        PositionView memory pv = PositionView(address(nfpm), TOKEN_ID, p, 4295128740, -42, 60, address(0), weth);
+        PositionView memory pv = PositionView(address(nfpm), TOKEN_ID, p, 4295128740, -42, 60, address(0), weth, 0);
 
         validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
         _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
@@ -1073,7 +1073,7 @@ contract RouterTest is Test, OrderV6Builder {
         router.setFarm(address(nfpm), address(farm));
         Position memory p = _view();
         _setView(p, 4295128740, -42, 60);
-        PositionView memory pv = PositionView(address(nfpm), TOKEN_ID, p, 4295128740, -42, 60, address(0), weth);
+        PositionView memory pv = PositionView(address(nfpm), TOKEN_ID, p, 4295128740, -42, 60, address(0), weth, 0);
 
         // wallet holder: no reward even though a farm is registered
         validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);

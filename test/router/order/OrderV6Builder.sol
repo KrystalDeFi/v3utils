@@ -3,7 +3,7 @@ pragma solidity ^0.8.0;
 
 import "forge-std/Test.sol";
 import {V3UtilsRouter} from "../../../src/router/V3UtilsRouter.sol";
-import {OrderV6, OrderHashV6, OrderV6Enums, PriceRef} from "../../../src/router/order/OrderV6.sol";
+import {OrderV6, OrderHashV6, OrderV6Enums, PriceRef, Condition} from "../../../src/router/order/OrderV6.sol";
 
 /// @notice Builders for v6 test orders. Every order: chainId = block.chainid, signatureTime = block.timestamp,
 /// expiration = 0, nonce = 0, no priceRefs, every other field zero unless the builder sets it.
@@ -12,6 +12,14 @@ abstract contract OrderV6Builder is Test {
     uint64 internal constant ORDER_GAS_X64 = 5534023222112865280;
     /// @dev 0.005 * 2^64 (each type's tolerance is then 1%)
     uint64 internal constant ORDER_SLIPPAGE_X64 = 92233720368547758;
+
+    /// @dev A condition that holds at every price: ratio limits of 1.0 on both sides (upper = tickLower - 1,
+    /// lower = tickLower + 1, so every tick matches).
+    function _alwaysTriggered(Condition memory c) internal pure {
+        c._type = OrderV6Enums.CONDITION_RATIO;
+        c.tokenRatioCondition.lteToken0RatioX64 = int256(1 << 64);
+        c.tokenRatioCondition.gteToken0RatioX64 = int256(1 << 64);
+    }
 
     function _baseOrder(address nfpm, uint256 tokenId, uint8 orderType) internal view returns (OrderV6 memory o) {
         o.chainId = int64(int256(block.chainid));
@@ -24,6 +32,7 @@ abstract contract OrderV6Builder is Test {
     function _rebalanceOrder(address nfpm, uint256 tokenId, bool recurring) internal view returns (OrderV6 memory o) {
         o = _baseOrder(nfpm, tokenId, OrderV6Enums.ORDER_REBALANCE);
         o.config.rebalanceConfig.recurring = recurring;
+        _alwaysTriggered(o.config.rebalanceConfig.rebalanceCondition);
         o.config.rebalanceConfig.rebalanceAction.maxGasProportionX64 = ORDER_GAS_X64;
         o.config.rebalanceConfig.rebalanceAction.swapSlippageX64 = ORDER_SLIPPAGE_X64;
         o.config.rebalanceConfig.rebalanceAction.liquiditySlippageX64 = ORDER_SLIPPAGE_X64;
@@ -61,6 +70,7 @@ abstract contract OrderV6Builder is Test {
         returns (OrderV6 memory o)
     {
         o = _baseOrder(nfpm, tokenId, OrderV6Enums.ORDER_AUTO_EXIT);
+        _alwaysTriggered(o.config.autoExitConfig.condition);
         o.config.autoExitConfig.action.maxGasProportionX64 = ORDER_GAS_X64;
         o.config.autoExitConfig.action.swapSlippageX64 = ORDER_SLIPPAGE_X64;
         o.config.autoExitConfig.action.liquiditySlippageX64 = ORDER_SLIPPAGE_X64;

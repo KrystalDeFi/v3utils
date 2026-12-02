@@ -4,7 +4,8 @@ pragma abicoder v2;
 
 import {IOrderValidator} from "../interfaces/IOrderValidator.sol";
 import {RangeCheck} from "./RangeCheck.sol";
-import {OrderV6, OrderV6Enums, RebalanceAction} from "../order/OrderV6.sol";
+import {TriggerCheck} from "./TriggerCheck.sol";
+import {OrderV6, OrderV6Enums, RebalanceAction, Condition} from "../order/OrderV6.sol";
 import {
     AutoAction,
     PositionView,
@@ -15,8 +16,9 @@ import {
     HarvestParams
 } from "../RouterTypes.sol";
 
-/// @notice Checks an automated action's params against the user's signed order (spec section 6.5). Trigger conditions,
-/// slippages, `minLiquidity` and schedules are not checked. Holds no state besides the immutable fee cap.
+/// @notice Checks an automated action's params against the user's signed order (spec section 6.5). Price trigger
+/// conditions are checked at the current price (spec 2026-12-02); `timeBuffer`, slippages, `minLiquidity` and
+/// schedules are not. Holds no state besides the immutable fee cap.
 contract OrderValidator is IOrderValidator {
     /// @notice Cap on `protocolFeeX64`, and the platform part of the performance-fee cap.
     uint64 public immutable maxPlatformFeeX64;
@@ -50,6 +52,7 @@ contract OrderValidator is IOrderValidator {
 
     function _rebalance(AdjustRangeParams memory p, OrderV6 memory o, PositionView calldata v) private view {
         _target(p.nfpm, p.tokenId, o, v);
+        _triggered(o.config.rebalanceConfig.rebalanceCondition, _rebalanceRef(o, v), v);
         if (v.position.liquidity == 0) revert EmptyPosition();
         if (p.compoundFees != o.config.rebalanceConfig.compoundFees) revert CompoundFeesMismatch();
         RebalanceAction memory a = o.config.rebalanceConfig.rebalanceAction;
@@ -83,6 +86,7 @@ contract OrderValidator is IOrderValidator {
 
     function _autoExit(DecreaseAndSwapParams memory p, OrderV6 memory o, PositionView calldata v) private view {
         _target(p.nfpm, p.tokenId, o, v);
+        _triggered(o.config.autoExitConfig.condition, _signedRef(o.config.autoExitConfig.condition), v);
         _fullExit(p, v);
         _exitFees(p, o.config.autoExitConfig.action.maxGasProportionX64);
         address out = o.config.autoExitConfig.action.tokenOutAddress;
@@ -96,6 +100,12 @@ contract OrderValidator is IOrderValidator {
 
     function _rangeOrder(DecreaseAndSwapParams memory p, OrderV6 memory o, PositionView calldata v) private view {
         _target(p.nfpm, p.tokenId, o, v);
+        if (!TriggerCheck.rangeOrderMet(
+                o.config.rangeOrderConfig.condition.zeroToOne,
+                v.position.tickLower,
+                v.position.tickUpper,
+                v.sqrtPriceX96
+            )) revert ConditionNotMet();
         _fullExit(p, v);
         _exitFees(p, o.config.rangeOrderConfig.action.maxGasProportionX64);
         address want = o.config.rangeOrderConfig.condition.zeroToOne ? v.position.key.token1 : v.position.key.token0;
@@ -132,6 +142,32 @@ contract OrderValidator is IOrderValidator {
 
     function _target(address nfpm, uint256 tokenId, OrderV6 memory o, PositionView calldata v) private pure {
         if (nfpm != v.nfpm || tokenId != v.tokenId || o.nfpmAddress != v.nfpm) revert WrongTarget();
+    }
+
+    /// @dev The signed reference, or 0 when it is not positive (no usable reference).
+    function _signedRef(Condition memory c) private pure returns (uint256) {
+        return c.sqrtPriceX96 > 0 ? uint256(int256(c.sqrtPriceX96)) : 0;
+    }
+
+    /// @dev The order's own position uses the signed reference; a descendant uses the recorded one, which is
+    /// required whenever a tick or price sub-condition is active.
+    function _rebalanceRef(OrderV6 memory o, PositionView calldata v) private pure returns (uint256 ref) {
+        Condition memory c = o.config.rebalanceConfig.rebalanceCondition;
+        if (o.tokenId == v.tokenId) return _signedRef(c);
+        ref = v.refSqrtPriceX96;
+        if (
+            ref == 0
+                && (c.tickOffsetCondition.gteTickOffset != 0
+                    || c.tickOffsetCondition.lteTickOffset != 0
+                    || c.priceOffsetCondition.gteOffsetSqrtPriceX96 != 0
+                    || c.priceOffsetCondition.lteOffsetSqrtPriceX96 != 0)
+        ) revert NoReferencePrice();
+    }
+
+    function _triggered(Condition memory c, uint256 ref, PositionView calldata v) private pure {
+        if (!TriggerCheck.conditionMet(c, ref, v.sqrtPriceX96, v.position.tickLower, v.position.tickUpper)) {
+            revert ConditionNotMet();
+        }
     }
 
     function _fullExit(DecreaseAndSwapParams memory p, PositionView calldata v) private pure {

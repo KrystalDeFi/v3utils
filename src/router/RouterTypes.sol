@@ -62,6 +62,7 @@ struct PositionView {
     int24 tickSpacing;
     address reward; // the farm's reward token when the position is staked, else address(0)
     address weth; // the router's wrapped native, for pricing native as weth
+    uint160 refSqrtPriceX96; // recorded trigger reference of a descendant position; 0 = no record
 }
 
 struct MintParams {

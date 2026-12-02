@@ -5,7 +5,8 @@ pragma abicoder v2;
 import "forge-std/Test.sol";
 import {OrderValidator} from "../../../src/router/validator/OrderValidator.sol";
 import {IOrderValidator} from "../../../src/router/interfaces/IOrderValidator.sol";
-import {OrderV6, OrderV6Enums} from "../../../src/router/order/OrderV6.sol";
+import {TickMath} from "v3-core/libraries/TickMath.sol";
+import {OrderV6, OrderV6Enums, Condition} from "../../../src/router/order/OrderV6.sol";
 import {
     AutoAction,
     PositionView,
@@ -47,6 +48,34 @@ contract OrderValidatorTest is OrderV6Builder {
         pv.tick = 0;
         pv.tickSpacing = 60;
         pv.weth = WETH;
+    }
+
+    /// @dev The default view with the pool price moved to `tick`.
+    function _pvAt(int24 tick) internal pure returns (PositionView memory pv) {
+        pv = _pv();
+        pv.sqrtPriceX96 = TickMath.getSqrtRatioAtTick(tick);
+        pv.tick = tick;
+    }
+
+    /// @dev A rebalance order whose condition is tick_offset (gte/lte 60) against a signed reference at `refTick`.
+    function _tickTriggerOrder(int24 refTick) internal view returns (OrderV6 memory o) {
+        o = _rebalance();
+        Condition memory c = o.config.rebalanceConfig.rebalanceCondition;
+        c._type = OrderV6Enums.CONDITION_TICK;
+        c.tokenRatioCondition.lteToken0RatioX64 = 0; // drop the builder's always-true ratio
+        c.tokenRatioCondition.gteToken0RatioX64 = 0;
+        c.sqrtPriceX96 = int160(uint160(TickMath.getSqrtRatioAtTick(refTick)));
+        c.tickOffsetCondition.gteTickOffset = 60;
+        c.tickOffsetCondition.lteTickOffset = 60;
+    }
+
+    function _adjustAround(int24 tick) internal pure returns (AdjustRangeParams memory p) {
+        p = _adjust();
+        // [tick - 600, tick + 600) rounded outward to the spacing of 60
+        int24 lo = tick - 600;
+        int24 hi = tick + 600;
+        p.mint.tickLower = lo - (((lo % 60) + 60) % 60);
+        p.mint.tickUpper = hi + ((60 - (((hi % 60) + 60) % 60)) % 60);
     }
 
     function _swap(address out) internal pure returns (SwapParams[] memory s) {
@@ -220,12 +249,105 @@ contract OrderValidatorTest is OrderV6Builder {
         _run(AutoAction.AUTO_ADJUST, abi.encode(p), _rebalance(), _pv());
     }
 
+    // ---------- trigger condition ----------
+
+    function test_rebalance_conditionNotMet_reverts() public {
+        _expect(IOrderValidator.ConditionNotMet.selector);
+        _run(AutoAction.AUTO_ADJUST, abi.encode(_adjust()), _tickTriggerOrder(0), _pv());
+    }
+
+    function test_rebalance_conditionNotMetCheckedBeforeFees() public {
+        AdjustRangeParams memory p = _adjust();
+        p.gasFeeX64 = G + 1;
+        _expect(IOrderValidator.ConditionNotMet.selector);
+        _run(AutoAction.AUTO_ADJUST, abi.encode(p), _tickTriggerOrder(0), _pv());
+    }
+
+    function test_rebalance_signedRef_tickOffset_passes() public view {
+        _run(AutoAction.AUTO_ADJUST, abi.encode(_adjustAround(61)), _tickTriggerOrder(0), _pvAt(61));
+    }
+
+    function test_rebalance_signedRef_tickOffset_boundaryStrict() public {
+        _expect(IOrderValidator.ConditionNotMet.selector);
+        _run(AutoAction.AUTO_ADJUST, abi.encode(_adjustAround(60)), _tickTriggerOrder(0), _pvAt(60));
+    }
+
+    function test_rebalance_descendant_usesRecordedRef() public {
+        OrderV6 memory o = _tickTriggerOrder(0);
+        o.tokenId = ID - 1;
+        PositionView memory pv = _pvAt(1030);
+        pv.refSqrtPriceX96 = TickMath.getSqrtRatioAtTick(1000);
+        _expect(IOrderValidator.ConditionNotMet.selector);
+        _run(AutoAction.AUTO_ADJUST, abi.encode(_adjustAround(1030)), o, pv);
+
+        pv = _pvAt(1061);
+        pv.refSqrtPriceX96 = TickMath.getSqrtRatioAtTick(1000);
+        _run(AutoAction.AUTO_ADJUST, abi.encode(_adjustAround(1061)), o, pv);
+    }
+
+    function test_rebalance_descendant_noRecord_reverts() public {
+        OrderV6 memory o = _tickTriggerOrder(0);
+        o.tokenId = ID - 1;
+        _expect(IOrderValidator.NoReferencePrice.selector);
+        _run(AutoAction.AUTO_ADJUST, abi.encode(_adjustAround(1061)), o, _pvAt(1061));
+    }
+
+    function test_rebalance_descendant_priceOffsetNoRecord_reverts() public {
+        OrderV6 memory o = _rebalance();
+        o.config.rebalanceConfig.rebalanceCondition.priceOffsetCondition.gteOffsetSqrtPriceX96 = 1;
+        o.tokenId = ID - 1;
+        _expect(IOrderValidator.NoReferencePrice.selector);
+        _run(AutoAction.AUTO_ADJUST, abi.encode(_adjust()), o, _pv());
+    }
+
+    function test_rebalance_descendant_ratioOnly_noRecordNeeded() public view {
+        OrderV6 memory o = _rebalance(); // builder default: ratio-only, always triggered
+        o.tokenId = ID - 1;
+        _run(AutoAction.AUTO_ADJUST, abi.encode(_adjust()), o, _pv());
+    }
+
+    function test_rebalance_nonPositiveSignedRef_tickOffsetDoesNotMatch() public {
+        OrderV6 memory o = _tickTriggerOrder(0);
+        o.config.rebalanceConfig.rebalanceCondition.sqrtPriceX96 = -int160(uint160(TickMath.getSqrtRatioAtTick(0)));
+        _expect(IOrderValidator.ConditionNotMet.selector);
+        _run(AutoAction.AUTO_ADJUST, abi.encode(_adjustAround(1061)), o, _pvAt(1061));
+    }
+
     // ---------- auto exit ----------
 
     function test_exit_passes() public view {
         DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
         p.swaps = _swap(T1);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T1, false), _pv());
+    }
+
+    function test_exit_conditionNotMet_reverts() public {
+        OrderV6 memory o = _exitOrder(NFPM, ID, T1, false);
+        Condition memory c = o.config.autoExitConfig.condition;
+        c._type = OrderV6Enums.CONDITION_TICK;
+        c.tokenRatioCondition.lteToken0RatioX64 = 0; // drop the builder's always-true ratio
+        c.tokenRatioCondition.gteToken0RatioX64 = 0;
+        c.sqrtPriceX96 = int160(uint160(TickMath.getSqrtRatioAtTick(0)));
+        c.tickOffsetCondition.gteTickOffset = 60;
+        c.tickOffsetCondition.lteTickOffset = 60;
+        o.config.autoExitConfig.condition = c;
+        _expect(IOrderValidator.ConditionNotMet.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T1)), o, _pv());
+    }
+
+    /// Auto exit always uses the signed reference, never the recorded one.
+    function test_exit_descendant_usesSignedRef() public {
+        OrderV6 memory o = _exitOrder(NFPM, ID - 1, T1, false);
+        Condition memory c = o.config.autoExitConfig.condition;
+        c._type = OrderV6Enums.CONDITION_TICK;
+        c.tokenRatioCondition.lteToken0RatioX64 = 0; // drop the builder's always-true ratio
+        c.tokenRatioCondition.gteToken0RatioX64 = 0;
+        c.sqrtPriceX96 = int160(uint160(TickMath.getSqrtRatioAtTick(0)));
+        c.tickOffsetCondition.gteTickOffset = 60;
+        o.config.autoExitConfig.condition = c;
+        PositionView memory pv = _pvAt(61);
+        pv.refSqrtPriceX96 = TickMath.getSqrtRatioAtTick(1000); // would not match at tick 61
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T1)), o, pv);
     }
 
     function test_exit_withdrawOnly_passes() public view {
@@ -292,27 +414,37 @@ contract OrderValidatorTest is OrderV6Builder {
     function test_rangeOrder_passes() public view {
         DecreaseAndSwapParams memory p = _exitP(LIQ, T1); // zeroToOne wants token1
         p.swaps = _swap(T1);
-        _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, true), _pvAt(601));
         p = _exitP(LIQ, T0); // oneToZero wants token0
         p.swaps = _swap(T0);
-        _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, false), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, false), _pvAt(-601));
+    }
+
+    function test_rangeOrder_notCrossed_reverts() public {
+        _expect(IOrderValidator.ConditionNotMet.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T1)), _rangeOrder(NFPM, ID, true), _pv());
+        _expect(IOrderValidator.ConditionNotMet.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T0)), _rangeOrder(NFPM, ID, false), _pv());
+        // exactly on the edge is not crossed
+        _expect(IOrderValidator.ConditionNotMet.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T1)), _rangeOrder(NFPM, ID, true), _pvAt(600));
     }
 
     function test_rangeOrder_wrongSide_reverts() public {
         _expect(IOrderValidator.WrongDestToken.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T0)), _rangeOrder(NFPM, ID, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T0)), _rangeOrder(NFPM, ID, true), _pvAt(601));
     }
 
     function test_rangeOrder_swapToWrongSide_reverts() public {
         DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
         p.swaps = _swap(T0);
         _expect(IOrderValidator.WrongSwapToken.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, true), _pvAt(601));
     }
 
     function test_rangeOrder_partialDecrease_reverts() public {
         _expect(IOrderValidator.NotFullExit.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ - 1, T1)), _rangeOrder(NFPM, ID, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ - 1, T1)), _rangeOrder(NFPM, ID, true), _pvAt(601));
     }
 
     function test_rangeOrder_gasUsesRangeOrderConfig() public {
@@ -320,17 +452,17 @@ contract OrderValidatorTest is OrderV6Builder {
         o.config.rangeOrderConfig.action.maxGasProportionX64 = 1000;
         DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
         p.gasFeeX64 = 1000;
-        _run(AutoAction.AUTO_EXIT, abi.encode(p), o, _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), o, _pvAt(601));
         p.gasFeeX64 = 1001;
         _expect(IOrderValidator.FeeAboveSigned.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(p), o, _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), o, _pvAt(601));
     }
 
     function test_rangeOrder_wrongTarget_reverts() public {
         DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
         p.nfpm = address(1);
         _expect(IOrderValidator.WrongTarget.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, true), _pvAt(601));
     }
 
     // ---------- compound ----------
@@ -550,9 +682,9 @@ contract OrderValidatorTest is OrderV6Builder {
     }
 
     function test_wrongActionForType_reverts() public {
-        PositionView memory pv = _pv();
         uint256 passed;
         for (uint8 t; t < 5; ++t) {
+            PositionView memory pv = t == OrderV6Enums.ORDER_RANGE_ORDER ? _pvAt(601) : _pv();
             for (uint8 a; a < 4; ++a) {
                 bytes memory data = _okData(t, a);
                 bytes memory order = abi.encode(_orderOfType(t));
