@@ -32,6 +32,11 @@ import {AutomationPrice} from "./price/AutomationPrice.sol";
 /// OPERATOR_ROLE runs signed orders; WITHDRAWER_ROLE rescues stray assets.
 /// @custom:security ADMIN_ROLE has custody-level power over every approving user's positions until `lock()`, and
 /// DEFAULT_ADMIN_ROLE can grant itself ADMIN_ROLE, so it carries the same power; hold both behind a timelock.
+/// Until `lock()`, the same power covers the swappable `OrderValidator` and `PriceGuard` (a bad one can wave runs
+/// through), the registries and `setFeeTaker`. Under `lock()` an automated run is bound to the signed order: lineage
+/// and supersede decide which order applies, the validator checks its params, the guard values the whole action at a
+/// 60 s TWAP (value out against value in, within the signed slippage), and recurring rebalances are spaced by the
+/// order's `timeBuffer` (capped).
 /// A signed v6 order is checked for chain, NFPM, expiry, nonce, signature, cancel and one-shot use here; the action,
 /// tokenId and actionData are checked against it by the staticcalled `OrderValidator`.
 contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Receiver, OrderAuth {

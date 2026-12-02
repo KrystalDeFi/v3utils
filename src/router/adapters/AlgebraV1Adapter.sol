@@ -87,7 +87,6 @@ contract AlgebraV1Adapter is AdapterBase {
         if (!ok) revert TwapUnavailable(pool_);
     }
 
-
     function poolState(address nfpm, PoolKey calldata key)
         external
         payable

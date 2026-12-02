@@ -80,7 +80,6 @@ contract RamsesV3Adapter is AdapterBase {
         return UniOracleLib.ticks(pool_);
     }
 
-
     function poolState(address nfpm, PoolKey calldata key)
         external
         payable

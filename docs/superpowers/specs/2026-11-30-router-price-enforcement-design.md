@@ -316,13 +316,13 @@ Branch `feat/v3-router-enforcement`. Test run at the end of the branch: 474 test
 **Deployed (script).** `PriceGuard(200, 922337203685477580)` and `setPriceGuard`; `Deployment.priceGuard`. Uni-like
 adapters (`UniV3Adapter`, `AerodromeAdapter`, `RamsesV3Adapter`) take `constructor(uint16 observationTarget_)` from
 `_observationTarget()`: chain 1 -> 8, 10 -> 40, 56 -> 100, 137 -> 40, 8453 -> 40, 42161 -> 300; any other chain reads
-`OBSERVATION_TARGET` (the script reverts when unset, or when 0 or above 65,535; resolved before the broadcast starts).
+`OBSERVATION_TARGET` (the script reverts when unset, or when 0 or above 2,000, since a larger target makes a mint attempt a huge bump; resolved before the broadcast starts).
 Growth cap is `4 x target`. Algebra V1 and Integral adapters take no target. The router links the external library
 `AutomationPrice`; forge deploys and links it in the broadcast (verification needs
 `--libraries src/router/price/AutomationPrice.sol:AutomationPrice:<addr>`; `Verify.s.sol` now emits it).
 
 **Sizes** (runtime bytes, limit 24,576): V3UtilsRouter 24,554 (22 B margin; unchanged since the task that moved the
-orchestration out), AutomationPrice 7,760, PriceGuard 13,042, OrderValidator 10,949, UniV3Adapter 9,312,
+orchestration out), AutomationPrice 7,856, PriceGuard 13,507, OrderValidator 11,395 (after the final-review fixes), UniV3Adapter 9,312,
 AerodromeAdapter 8,951, RamsesV3Adapter 8,850, AlgebraV1Adapter 7,775, AlgebraIntegralAdapter 8,062.
 
 **Gas** (`executeAutomation`, fork gas report): AUTO_EXIT honest exit 916,444; AUTO_COMPOUND 1,021,791; AUTO_ADJUST
@@ -331,7 +331,23 @@ first user or automation touch of a pool.
 
 **Storage.** Router-own: `_priceGuard` (slot 9, packed after `_initialized`) and `_lastRunAt` (slot 10,
 `mapping(bytes32 => uint64)`, key = keccak(account, nfpm, root)). `RouterStorage` appends `address[] earnedTokens` and
-`uint256[] earnedAmounts` after `mintedTokenId`; the router passes them to the guard and deletes them each run.
+`uint256[] earnedAmounts` after `mintedTokenId`, then `address[] feeTokens` and `uint256[] feeAmounts`; the router
+passes them to the guard and deletes them each run.
+
+**Final-review fixes (2026-12-02).**
+- F1, RangeCheck: the clamp is derived from the EXPECTED range, not from the operator's. PRICE no longer exempts a
+  range that touches MIN/MAX (the width rule `|width - expected| <= 2s` always applies; the expected range already
+  carries its own clamp). TICK/RATIO accept a narrower clamped range only if it touches a bound the anchored expected
+  range also reaches (RATIO: a bound within `base + s` of the tick), and never a bound it does not reach.
+- F2, fee taker credit: `FlowReport.fee` (called from `CoreBase._payFees`, so every fee path) records the fees a flow
+  actually sent; `IPriceGuard.check` takes `feeTokens`/`feeAmounts`; per value-set token the fee taker's gain counts
+  up to the reported sum of that token, so a swap paid out to the fee taker is a loss even after `setFeeTaker`. When
+  `feeTaker == account` it is counted once, as the account. Router size unchanged (the code is in the modules and the
+  guard).
+- F3: a fork test pushes the pool 6% from a swap step in mid-flow (after the spot gate) and the run reverts
+  `ValueLoss`. A 1.5% push on a 2,000 USDC leg stays inside the signed 1% of the position, by design.
+- Dust earnings: a compound or harvest on a tiny `valueIn` can revert when rounding exceeds the tolerance (the
+  backend's USD threshold avoids it).
 
 **Observations layout.** `observations(uint256)` returns `(uint32 blockTimestamp, int56, uint160, bool initialized)`
 on Uni, Slipstream and Ramses alike (confirmed on the Ramses HyperEVM fork); only words 0 and 3 are read, by raw
@@ -362,7 +378,7 @@ on Uni, Slipstream and Ramses alike (confirmed on the Ramses HyperEVM fork); onl
 - Same-depth lineage cousin if an account refills an emptied position (see the order-validation spec, section 10).
 - No test pins the user-path swallow of a reverting `ensureObservations` (Integral without an oracle); `_bump`
   forwards unbounded gas; Integral `ready` is always true when it returns (vestigial); no test of the high-tick
-  (`ratioX128`) quote branch; `PriceGuard` does not guard `feeTaker == account` double-counting and compares only
+  (`ratioX128`) quote branch; `PriceGuard` compares only
   token addresses (not the full `PoolKey`) for a minted position.
 - Verification of the uni, aerodrome and ramses adapters needs `OBSERVATION_TARGET` set to the deployed value.
 

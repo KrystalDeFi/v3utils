@@ -26,7 +26,7 @@ import {AutoAction} from "../src/router/RouterTypes.sol";
 /// once the deployment is checked.
 /// Env (see sample.env): PRIVATE_KEY, ADMIN, OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER, NATIVE_WETH, NATIVE_MODE
 /// (0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1, aerodrome, ramses or integral)
-/// OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137, 8453, 42161), and optionally AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
+/// OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137, 8453, 42161; 1..2000), and optionally AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
 /// is registered on every `aerodrome` NFPM).
 contract V3UtilsRouterScript is Script {
     struct Deployment {
@@ -45,7 +45,7 @@ contract V3UtilsRouterScript is Script {
     }
 
     uint256 internal constant KIND_AERODROME = 2;
-    /// @dev Platform fee cap (5%) the validator adds to a signed gas-proportion cap; see the order-validation spec.
+    /// @dev Platform fee cap (0.1%) the validator adds to a signed gas-proportion cap; see the order-validation spec.
     uint64 internal constant MAX_PLATFORM_FEE_X64 = 18446744073709551;
     /// @dev Price guard: 200 ticks (about 2%) spot-vs-TWAP, 5% value slippage (Q64).
     int24 internal constant MAX_DEVIATION_TICKS = 200;
@@ -164,8 +164,9 @@ contract V3UtilsRouterScript is Script {
         return address(new AlgebraIntegralAdapter());
     }
 
-    /// @dev Observation cardinality the Uni-like adapters grow a pool's ring to (a TWAP window needs ~1 sample per
-    /// block-time slice over 30 min): per-chain table, others from OBSERVATION_TARGET (must be set, 1..65535).
+    /// @dev Observation cardinality the Uni-like adapters grow a pool's ring to (the 60 s TWAP window
+    /// (x 1.25) needs about one sample per block-time slice of it): per-chain table, others from OBSERVATION_TARGET
+    /// (must be set, 1..2000: a bump costs about 22k gas per slot, so a larger target would make a mint run out of gas).
     function _observationTarget() internal view returns (uint16) {
         uint256 id = block.chainid;
         if (id == 1) return 8;
@@ -173,7 +174,7 @@ contract V3UtilsRouterScript is Script {
         if (id == 56) return 100;
         if (id == 42161) return 300;
         uint256 t = vm.envUint("OBSERVATION_TARGET"); // reverts when unset
-        require(t >= 1 && t <= type(uint16).max, "OBSERVATION_TARGET must be 1..65535");
+        require(t >= 1 && t <= 2000, "OBSERVATION_TARGET must be 1..2000");
         return uint16(t);
     }
 

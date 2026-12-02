@@ -79,7 +79,9 @@ contract PoolSwapper {
     function swap(address pool, bool zeroForOne, int256 amountIn) external {
         uint160 limit = zeroForOne ? 4295128740 : 1461446703485210103287273052203988822378723970341;
         (bool ok,) = pool.call(
-            abi.encodeWithSignature("swap(address,bool,int256,uint160,bytes)", address(this), zeroForOne, amountIn, limit, abi.encode(pool))
+            abi.encodeWithSignature(
+                "swap(address,bool,int256,uint160,bytes)", address(this), zeroForOne, amountIn, limit, abi.encode(pool)
+            )
         );
         require(ok, "swap");
     }

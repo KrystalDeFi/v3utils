@@ -319,10 +319,11 @@ check; see its §11): exit 916,444; compound 1,021,791; rebalance up to 1,303,25
   does not check slot 12.
 
 **Known limitations (parked for the final review).**
-- Lineage `(root, seq)` cannot tell an ancestor from a same-depth cousin. If the account refills an emptied root
-  position itself, a recurring order on it can mint a second child with the same `(root, 1)`, and an order later
-  signed on one child then passes on the other. The "no forks" assumption in §6.3 holds only without user refills.
-  Fix option: refuse AUTO_ADJUST on a position that already has a linked child. Impact is low (needs the account's own
-  refill).
+- Lineage `(root, seq)` cannot tell an ancestor from a same-depth cousin. If an emptied root position is refilled,
+  a recurring order on it can mint a second child with the same `(root, 1)`, and an order later signed on one child
+  then passes on the other. The "no forks" assumption in §6.3 holds only without refills. Correction (final review):
+  the account is not the only one who can refill: NFPM `increaseLiquidity` is permissionless, so anyone can. Still
+  harmless value-wise: the fork child is dust, spacing shares the root's clock, and the price guard bounds each run.
+  Fix option: refuse AUTO_ADJUST on a position that already has a linked child.
 - A future `signatureTime` can block later re-signs (signer-only harm).
 - `@custom:security` lists in `OrderAuth` lack lineage/supersede; `TokenIdTooLarge` lacks `@dev`.
