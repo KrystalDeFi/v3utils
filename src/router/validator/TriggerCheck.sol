@@ -8,14 +8,16 @@ import {Condition, TickOffsetCondition, PriceOffsetCondition, TokenRatioConditio
 
 /// @notice On-chain mirror of the lp-auto-txn matcher's trigger conditions (triggerer/matcher.go):
 /// getTickLimit, getPriceLimit (+ reversePrice), getRatioTickLimit, ratioMatch and rangeOrderMatch.
-/// tick_offset and price_offset are exact; token_ratio is computed in integers, so it can differ from Go's float64
-/// result by at most one tick, and only in the lenient direction (never stricter than Go).
+/// tick_offset and price_offset are exact; token_ratio is computed in integers: never stricter than Go and at
+/// most 2 ticks more lenient (float rounding of Go's 1-g and int32 truncation).
 /// None of the functions revert for a price in [MIN_SQRT_RATIO, MAX_SQRT_RATIO) or for any offsets.
 library TriggerCheck {
     uint256 private constant MAX = type(uint256).max;
     uint256 private constant TWO_POW_192 = 1 << 192;
     /// @dev Ratio X64 values are clamped to +-2^96 before multiplying by the tick width, so the product cannot
     /// overflow. Clamping is decision-neutral: the resulting limit is already far outside the int24 tick range.
+    /// @dev 2^-24 tick in X64 fixed point, added toward triggering on both sides (see ratioLimits).
+    int256 private constant GUARD = 1 << 40;
     int256 private constant RATIO_CLAMP = 1 << 96;
 
     // ---------------------------------------------------------------- tick offset
@@ -64,7 +66,8 @@ library TriggerCheck {
     /// @return lower trigger when tick <= lower; type(int256).min when the gte side is disabled (ratio 0)
     /// @return upper trigger when tick >= upper; type(int256).max when the lte side is disabled (ratio 0)
     /// upper = floor(tickUpper - lte*w/2^64), lower = ceil(tickLower + (2^64 - gte)*w/2^64), w = tickUpper-tickLower.
-    /// Rounding toward the triggering side keeps this lenient by at most one tick versus Go's float math.
+    /// The 2^-24 tick guard absorbs Go's float rounding of (1 - g) plus int32 truncation, so the result is never
+    /// stricter than Go and at most 2 ticks more lenient.
     function ratioLimits(TokenRatioCondition memory c, int24 tickLower, int24 tickUpper)
         internal
         pure
@@ -75,10 +78,10 @@ library TriggerCheck {
         int256 w = int256(tickUpper) - int256(tickLower);
         if (c.lteToken0RatioX64 != 0) {
             // floor(tu - x) = tu - ceil(x)
-            upper = int256(tickUpper) - _ceilDiv64(_clamp(c.lteToken0RatioX64) * w);
+            upper = int256(tickUpper) - _ceilDiv64(_clamp(c.lteToken0RatioX64) * w + GUARD);
         }
         if (c.gteToken0RatioX64 != 0) {
-            lower = int256(tickLower) + _ceilDiv64((int256(1 << 64) - _clamp(c.gteToken0RatioX64)) * w);
+            lower = int256(tickLower) + _ceilDiv64((int256(1 << 64) - _clamp(c.gteToken0RatioX64)) * w + GUARD);
         }
     }
 

@@ -134,13 +134,13 @@ contract TriggerCheckTest is Test {
                 assertEq(goUp, GO_MAX);
                 assertEq(up, type(int256).max);
             } else {
-                assertTrue(up >= goUp - 1 && up <= goUp, "upper");
+                assertTrue(up >= goUp - 2 && up <= goUp, "upper");
             }
             if (gte == 0) {
                 assertEq(goLo, GO_MIN);
                 assertEq(lo, type(int256).min);
             } else {
-                assertTrue(lo >= goLo && lo <= goLo + 1, "lower");
+                assertTrue(lo >= goLo && lo <= goLo + 2, "lower");
             }
         }
     }
@@ -171,13 +171,30 @@ contract TriggerCheckTest is Test {
         Condition memory c;
         c.tokenRatioCondition = TokenRatioCondition({lteToken0RatioX64: 1 << 62, gteToken0RatioX64: 3 << 62});
         (int256 lo, int256 up) = h.ratioLimits(c.tokenRatioCondition, -600, 600);
-        assertEq(up, 300);
-        assertEq(lo, -300);
-        for (int24 t = -299; t <= 299; t++) {
+        // exact limits are +-300; the 2^-24 tick guard makes the integer limits 1 tick lenient
+        assertEq(up, 299);
+        assertEq(lo, -299);
+        for (int24 t = -298; t <= 298; t++) {
             assertFalse(h.conditionMet(c, 0, TickMath.getSqrtRatioAtTick(t), -600, 600), "inside");
         }
+        assertTrue(h.conditionMet(c, 0, TickMath.getSqrtRatioAtTick(-299), -600, 600));
+        assertTrue(h.conditionMet(c, 0, TickMath.getSqrtRatioAtTick(299), -600, 600));
         assertTrue(h.conditionMet(c, 0, TickMath.getSqrtRatioAtTick(-300), -600, 600));
         assertTrue(h.conditionMet(c, 0, TickMath.getSqrtRatioAtTick(300), -600, 600));
+    }
+
+    function test_ratio_goFloatRegression() public view {
+        // (a) g = 0.44, Go lower = -60063
+        Condition memory c;
+        c.tokenRatioCondition = TokenRatioCondition({lteToken0RatioX64: 0, gteToken0RatioX64: 8116567392432202752});
+        (int256 lo,) = h.ratioLimits(c.tokenRatioCondition, -141600, 4000);
+        assertTrue(lo >= -60063 && lo <= -60061, "a bounds");
+        assertTrue(h.conditionMet(c, 0, TickMath.getSqrtRatioAtTick(-60063), -141600, 4000), "a match");
+        // (b) g = 0.3, Go lower = 233879
+        c.tokenRatioCondition = TokenRatioCondition({lteToken0RatioX64: 0, gteToken0RatioX64: 5534023222112865484});
+        (lo,) = h.ratioLimits(c.tokenRatioCondition, -262000, 446400);
+        assertTrue(lo >= 233879 && lo <= 233881, "b bounds");
+        assertTrue(h.conditionMet(c, 0, TickMath.getSqrtRatioAtTick(233879), -262000, 446400), "b match");
     }
 
     function test_alwaysTriggered() public view {
