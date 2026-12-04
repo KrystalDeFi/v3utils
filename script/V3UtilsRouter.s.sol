@@ -17,6 +17,7 @@ import {OrderValidator} from "../src/router/validator/OrderValidator.sol";
 import {PriceGuard} from "../src/router/price/PriceGuard.sol";
 import {AutoAction} from "../src/router/RouterTypes.sol";
 import {IAccessManager} from "../src/router/access/IAccessManager.sol";
+import {IAccessManagerMulticall} from "./IAccessManagerMulticall.sol";
 import {RouterAccess} from "../src/router/access/RouterAccess.sol";
 import {ManagerSetup} from "../test/router/helpers/ManagerSetup.sol";
 
@@ -258,7 +259,7 @@ contract V3UtilsRouterScript is Script {
         string memory path = string.concat(
             dir, "/v3router-", vm.toString(block.chainid), "-", vm.toString(router), ".json"
         );
-        bytes memory data = abi.encodeCall(IAccessManager.multicall, (calls));
+        bytes memory data = abi.encodeCall(IAccessManagerMulticall.multicall, (calls));
         string memory json = string.concat(
             '{"version":"1.0","chainId":"', vm.toString(block.chainid),
             '","createdAt":', vm.toString(block.timestamp * 1000),

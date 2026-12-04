@@ -5,6 +5,7 @@ import {V3UtilsRouterScript} from "../../script/V3UtilsRouter.s.sol";
 import {CheckV3UtilsRouterScript} from "../../script/CheckV3UtilsRouter.s.sol";
 import {V3UtilsRouter} from "../../src/router/V3UtilsRouter.sol";
 import {IAccessManager} from "../../src/router/access/IAccessManager.sol";
+import {IAccessManagerMulticall} from "../../script/IAccessManagerMulticall.sol";
 import {RouterAccess} from "../../src/router/access/RouterAccess.sol";
 import {IAccessManaged} from "../../src/router/access/IAccessManaged.sol";
 import {ICoreMint} from "../../src/router/interfaces/ICoreMint.sol";
@@ -95,7 +96,7 @@ contract DeployTest is RouterTestBase {
 
     /// @dev The calls inside `multicall(calls)`.
     function decodeMulticall(bytes calldata data) external pure returns (bytes[] memory) {
-        require(bytes4(data[:4]) == IAccessManager.multicall.selector, "not a multicall");
+        require(bytes4(data[:4]) == IAccessManagerMulticall.multicall.selector, "not a multicall");
         return abi.decode(data[4:], (bytes[]));
     }
 

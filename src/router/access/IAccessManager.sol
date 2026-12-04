@@ -397,10 +397,4 @@ interface IAccessManager {
      * - the caller must be a global admin
      */
     function updateAuthority(address target, address newAuthority) external;
-
-    /**
-     * @dev Batches several calls to this manager into one transaction (OZ `Multicall`: delegatecalls itself, so
-     * `msg.sender` is preserved for every call). Used by the deploy script's Safe batch.
-     */
-    function multicall(bytes[] calldata data) external returns (bytes[] memory results);
 }
