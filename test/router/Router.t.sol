@@ -2,11 +2,14 @@
 pragma solidity ^0.8.0;
 
 import "forge-std/Test.sol";
-import "@openzeppelin/contracts/utils/Strings.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {V3UtilsRouter} from "../../src/router/V3UtilsRouter.sol";
+import {IAccessManager} from "../../src/router/access/IAccessManager.sol";
+import {IAccessManaged} from "../../src/router/access/IAccessManaged.sol";
+import {RouterAccess} from "../../src/router/access/RouterAccess.sol";
+import {ManagerSetup} from "./helpers/ManagerSetup.sol";
 import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
 import {RouterStorage} from "../../src/router/RouterStorage.sol";
 import {IRouterErrors} from "../../src/router/IRouterErrors.sol";
@@ -48,6 +51,7 @@ contract RouterTest is Test, OrderV6Builder {
     event ValueChecked(address indexed account, bytes32 indexed digest, uint256 valueIn, uint256 valueOut);
 
     V3UtilsRouter router;
+    IAccessManager manager;
     MockPriceGuard guard;
     MockModule module;
     MockNfpm nfpm;
@@ -69,8 +73,10 @@ contract RouterTest is Test, OrderV6Builder {
         (alice, aliceKey) = makeAddrAndKey("routerAlice");
         (bob, bobKey) = makeAddrAndKey("routerBob");
         router = _deploy();
+        manager = ManagerSetup.deploy(admin);
         vm.prank(deployer, deployer);
-        router.initialize(admin, operator, withdrawer, swapRouter, feeTaker, weth, 0);
+        router.initialize(address(manager), swapRouter, feeTaker, weth, 0);
+        ManagerSetup.wireRouter(manager, admin, address(router), operator, withdrawer);
         _mapAutoSelectors();
         module = new MockModule();
         nfpm = new MockNfpm();
@@ -114,13 +120,8 @@ contract RouterTest is Test, OrderV6Builder {
         r = new V3UtilsRouter();
     }
 
-    function _missingRole(address account, bytes32 role) internal pure returns (bytes memory) {
-        return abi.encodePacked(
-            "AccessControl: account ",
-            Strings.toHexString(account),
-            " is missing role ",
-            Strings.toHexString(uint256(role), 32)
-        );
+    function _unauthorized(address account) internal pure returns (bytes memory) {
+        return abi.encodeWithSelector(IAccessManaged.AccessManagedUnauthorized.selector, account);
     }
 
     function _slot(uint256 offset) internal view returns (bytes32) {
@@ -180,27 +181,27 @@ contract RouterTest is Test, OrderV6Builder {
         // a front-runner, also when the deployer is only the tx.origin and not the caller, cannot initialize
         vm.prank(rando, rando);
         vm.expectRevert(IRouterErrors.NotInitializer.selector);
-        r.initialize(rando, rando, rando, rando, rando, rando, 0);
+        r.initialize(address(manager), rando, rando, rando, 0);
         vm.prank(rando, deployer);
         vm.expectRevert(IRouterErrors.NotInitializer.selector);
-        r.initialize(rando, rando, rando, rando, rando, rando, 0);
+        r.initialize(address(manager), rando, rando, rando, 0);
 
         vm.startPrank(deployer, deployer);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManaged.AccessManagedInvalidAuthority.selector, address(0)));
+        r.initialize(address(0), swapRouter, feeTaker, weth, 0);
         vm.expectRevert(IRouterErrors.ZeroAddress.selector);
-        r.initialize(address(0), operator, withdrawer, swapRouter, feeTaker, weth, 0);
+        r.initialize(address(manager), swapRouter, address(0), weth, 0);
         vm.expectRevert(IRouterErrors.ZeroAddress.selector);
-        r.initialize(admin, operator, withdrawer, swapRouter, address(0), weth, 0);
-        vm.expectRevert(IRouterErrors.ZeroAddress.selector);
-        r.initialize(admin, operator, withdrawer, swapRouter, feeTaker, address(0), 0);
+        r.initialize(address(manager), swapRouter, feeTaker, address(0), 0);
         vm.expectRevert(IRouterErrors.InvalidNativeConfig.selector);
-        r.initialize(admin, operator, withdrawer, swapRouter, feeTaker, weth, 2);
+        r.initialize(address(manager), swapRouter, feeTaker, weth, 2);
         address token19 = address(new MockDecimalsToken(19));
         vm.expectRevert(IRouterErrors.InvalidNativeConfig.selector);
-        r.initialize(admin, operator, withdrawer, swapRouter, feeTaker, token19, 1);
+        r.initialize(address(manager), swapRouter, feeTaker, token19, 1);
 
-        r.initialize(admin, operator, withdrawer, swapRouter, feeTaker, weth, 0);
+        r.initialize(address(manager), swapRouter, feeTaker, weth, 0);
         vm.expectRevert(IRouterErrors.AlreadyInitialized.selector);
-        r.initialize(admin, operator, withdrawer, swapRouter, feeTaker, weth, 0);
+        r.initialize(address(manager), swapRouter, feeTaker, weth, 0);
         vm.stopPrank();
 
         assertEq(r.maxFeeX64(FeeType.GAS_FEE), GAS_CAP);
@@ -212,19 +213,22 @@ contract RouterTest is Test, OrderV6Builder {
         assertEq(r.nativeMode(), 0);
         assertEq(r.nativeScale(), 1);
         assertFalse(r.locked());
-        assertTrue(r.hasRole(r.DEFAULT_ADMIN_ROLE(), admin));
-        assertTrue(r.hasRole(r.ADMIN_ROLE(), admin));
-        assertTrue(r.hasRole(r.OPERATOR_ROLE(), operator));
-        assertTrue(r.hasRole(r.WITHDRAWER_ROLE(), withdrawer));
+        assertEq(r.authority(), address(manager));
+        (bool isAdmin,) = manager.hasRole(RouterAccess.ADMIN_ROLE, admin);
+        assertTrue(isAdmin);
+        (bool isOp,) = manager.hasRole(RouterAccess.V3_ROUTER_OPERATOR, operator);
+        assertTrue(isOp);
+        (bool isW,) = manager.hasRole(RouterAccess.WITHDRAWER, withdrawer);
+        assertTrue(isW);
         // the deployer gets no role
-        assertFalse(r.hasRole(r.DEFAULT_ADMIN_ROLE(), deployer));
-        assertFalse(r.hasRole(r.ADMIN_ROLE(), deployer));
+        (bool depAdmin,) = manager.hasRole(RouterAccess.ADMIN_ROLE, deployer);
+        assertFalse(depAdmin);
 
         // ENSHRINED derives the scale from the token's decimals
         V3UtilsRouter e = _deploy();
         address token6 = address(new MockDecimalsToken(6));
         vm.prank(deployer, deployer);
-        e.initialize(admin, operator, withdrawer, swapRouter, feeTaker, token6, 1);
+        e.initialize(address(manager), swapRouter, feeTaker, token6, 1);
         assertEq(e.nativeMode(), 1);
         assertEq(e.nativeScale(), 1e12);
     }
@@ -236,8 +240,8 @@ contract RouterTest is Test, OrderV6Builder {
         V3UtilsRouter r = _deploy();
         vm.startPrank(deployer, deployer);
         vm.expectRevert(IRouterErrors.InvalidTarget.selector);
-        r.initialize(admin, operator, withdrawer, eoa, feeTaker, weth, 0);
-        r.initialize(admin, operator, withdrawer, address(0), feeTaker, weth, 0); // swaps off
+        r.initialize(address(manager), eoa, feeTaker, weth, 0);
+        r.initialize(address(manager), address(0), feeTaker, weth, 0); // swaps off
         vm.stopPrank();
         assertEq(r.swapRouter(), address(0));
 
@@ -304,7 +308,7 @@ contract RouterTest is Test, OrderV6Builder {
         router.setFarm(n, eoa);
         vm.stopPrank();
 
-        bytes memory err = _missingRole(alice, router.ADMIN_ROLE());
+        bytes memory err = _unauthorized(alice);
         vm.startPrank(alice);
         vm.expectRevert(err);
         router.setModule(MockModule.ping.selector, code);
@@ -505,7 +509,7 @@ contract RouterTest is Test, OrderV6Builder {
 
     function test_pause_blocksExecuteAndAutomation() public {
         _setModule(MockModule.ping.selector);
-        bytes memory err = _missingRole(alice, router.ADMIN_ROLE());
+        bytes memory err = _unauthorized(alice);
         vm.prank(alice);
         vm.expectRevert(err);
         router.pause();
@@ -534,7 +538,7 @@ contract RouterTest is Test, OrderV6Builder {
         nft.mint(address(router), 3);
         vm.deal(address(router), 1 ether);
 
-        bytes memory err = _missingRole(alice, router.WITHDRAWER_ROLE());
+        bytes memory err = _unauthorized(alice);
         vm.startPrank(alice);
         vm.expectRevert(err);
         router.withdrawERC20(IERC20(address(token)), to);
@@ -544,7 +548,7 @@ contract RouterTest is Test, OrderV6Builder {
         router.withdrawNative(to);
         vm.stopPrank();
         // the admin is not a withdrawer either
-        err = _missingRole(admin, router.WITHDRAWER_ROLE());
+        err = _unauthorized(admin);
         vm.prank(admin);
         vm.expectRevert(err);
         router.withdrawERC20(IERC20(address(token)), to);
@@ -635,7 +639,7 @@ contract RouterTest is Test, OrderV6Builder {
         uint8 a8 = uint8(a);
 
         // 1. operator only
-        bytes memory err = _missingRole(alice, router.OPERATOR_ROLE());
+        bytes memory err = _unauthorized(alice);
         vm.prank(alice);
         vm.expectRevert(err);
         router.executeAutomation(alice, address(nfpm), TOKEN_ID, a8, aData, aOrder, aSig);
@@ -764,12 +768,11 @@ contract RouterTest is Test, OrderV6Builder {
         assertEq(router.autoSelector(4), bytes4(0));
 
         bytes4 sel = MockModule.ping.selector;
-        bytes32 adminRole = router.ADMIN_ROLE();
         vm.prank(alice);
-        vm.expectRevert(_missingRole(alice, adminRole));
+        vm.expectRevert(_unauthorized(alice));
         router.setAutoSelector(7, sel);
         vm.prank(operator);
-        vm.expectRevert(_missingRole(operator, adminRole));
+        vm.expectRevert(_unauthorized(operator));
         router.setAutoSelector(7, sel);
 
         vm.expectEmit(address(router));
@@ -1094,9 +1097,8 @@ contract RouterTest is Test, OrderV6Builder {
 
     function test_setOrderValidator_lockedAndCodeChecks() public {
         address v2 = address(new MockOrderValidator());
-        bytes32 adminRole = router.ADMIN_ROLE();
         vm.prank(alice);
-        vm.expectRevert(_missingRole(alice, adminRole));
+        vm.expectRevert(_unauthorized(alice));
         router.setOrderValidator(v2);
 
         vm.startPrank(admin);
@@ -1129,15 +1131,15 @@ contract RouterTest is Test, OrderV6Builder {
     function test_reentrancy_blocked() public {
         _setUpAutomation();
         MockReentrantModule re = new MockReentrantModule();
-        bytes32 operatorRole = router.OPERATOR_ROLE();
         vm.startPrank(admin);
         router.setModule(MockReentrantModule.reenter.selector, address(re));
         router.setModule(ICoreModify.adjustRange.selector, address(re));
         router.setModule(MockModule.ping.selector, address(module));
         router.setAdapter(address(nfpm), address(module));
-        // the router holds OPERATOR_ROLE so an inner executeAutomation passes onlyRole and meets the guard
-        router.grantRole(operatorRole, address(router));
         vm.stopPrank();
+        // the router holds the operator role so an inner executeAutomation passes `restricted` and meets the guard
+        vm.prank(admin);
+        manager.grantRole(RouterAccess.V3_ROUTER_OPERATOR, address(router), 0);
 
         bytes memory pingCall = abi.encodeCall(V3UtilsRouter.execute, (abi.encodeCall(MockModule.ping, ())));
         bytes memory autoCall = abi.encodeCall(
@@ -1620,9 +1622,8 @@ contract RouterTest is Test, OrderV6Builder {
 
     function test_setPriceGuard_lockedAndCodeChecks() public {
         address g2 = address(new MockPriceGuard());
-        bytes32 adminRole = router.ADMIN_ROLE();
         vm.prank(alice);
-        vm.expectRevert(_missingRole(alice, adminRole));
+        vm.expectRevert(_unauthorized(alice));
         router.setPriceGuard(g2);
 
         vm.startPrank(admin);
@@ -1659,5 +1660,165 @@ contract RouterTest is Test, OrderV6Builder {
         (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
         vm.expectRevert(IRouterErrors.UnsupportedNfpm.selector);
         _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+    }
+
+    // ---- access
+
+    function _callAuto(address who) internal returns (bool ok, bytes memory ret) {
+        vm.prank(who);
+        (ok, ret) = address(router).call(
+            abi.encodeCall(
+                V3UtilsRouter.executeAutomation,
+                (alice, address(nfpm), TOKEN_ID, uint8(AutoAction.AUTO_ADJUST), aData, aOrder, aSig)
+            )
+        );
+    }
+
+    /// @dev Past `restricted` the unregistered NFPM stops the run at UnsupportedNfpm (before any order check).
+    function _assertPassesAccess(address who) internal {
+        (bool ok, bytes memory ret) = _callAuto(who);
+        assertFalse(ok);
+        assertEq(bytes4(ret), IRouterErrors.UnsupportedNfpm.selector);
+    }
+
+    function _assertRefused(address who) internal {
+        (bool ok, bytes memory ret) = _callAuto(who);
+        assertFalse(ok);
+        assertEq(ret, _unauthorized(who));
+    }
+
+    function test_initialize_authorityMustHaveCode() public {
+        V3UtilsRouter r = _deploy();
+        address eoa = makeAddr("routerEoaAuthority");
+        vm.startPrank(deployer, deployer);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManaged.AccessManagedInvalidAuthority.selector, address(0)));
+        r.initialize(address(0), swapRouter, feeTaker, weth, 0);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManaged.AccessManagedInvalidAuthority.selector, eoa));
+        r.initialize(eoa, swapRouter, feeTaker, weth, 0);
+        vm.stopPrank();
+    }
+
+    function test_access_beforeBatch_operatorRefused() public {
+        V3UtilsRouter r = _deploy();
+        IAccessManager m = ManagerSetup.deploy(admin);
+        vm.prank(deployer, deployer);
+        r.initialize(address(m), swapRouter, feeTaker, weth, 0);
+        _setUpAutomation();
+
+        vm.prank(operator);
+        vm.expectRevert(_unauthorized(operator));
+        r.executeAutomation(alice, address(nfpm), TOKEN_ID, 0, aData, aOrder, aSig);
+
+        // admin (role 0) is not refused by access control: it fails later, at the unregistered NFPM
+        vm.prank(admin);
+        vm.expectRevert(IRouterErrors.UnsupportedNfpm.selector);
+        r.executeAutomation(alice, address(nfpm), TOKEN_ID, 0, aData, aOrder, aSig);
+    }
+
+    function test_access_operatorRotation() public {
+        _setUpAutomation();
+        address newOp = makeAddr("routerNewOperator");
+        vm.prank(admin);
+        manager.grantRole(RouterAccess.V3_ROUTER_OPERATOR, newOp, 0);
+        _assertPassesAccess(operator);
+        _assertPassesAccess(newOp);
+
+        vm.prank(admin);
+        manager.revokeRole(RouterAccess.V3_ROUTER_OPERATOR, operator);
+        _assertRefused(operator);
+        _assertPassesAccess(newOp);
+    }
+
+    function test_access_adminFunctions_unmappedAdminOnly() public {
+        bytes[13] memory calls = [
+            abi.encodeCall(V3UtilsRouter.setModule, (MockModule.ping.selector, address(module))),
+            abi.encodeCall(V3UtilsRouter.setAdapter, (address(nfpm), address(module))),
+            abi.encodeCall(V3UtilsRouter.setFarm, (address(nfpm), address(module))),
+            abi.encodeCall(V3UtilsRouter.setAutoSelector, (7, MockModule.ping.selector)),
+            abi.encodeCall(V3UtilsRouter.setOrderValidator, (address(validator))),
+            abi.encodeCall(V3UtilsRouter.setPriceGuard, (address(guard))),
+            abi.encodeCall(V3UtilsRouter.setSwapRouter, (address(0))),
+            abi.encodeCall(V3UtilsRouter.setNativeConfig, (weth, 0)),
+            abi.encodeCall(V3UtilsRouter.setFeeTaker, (feeTaker)),
+            abi.encodeCall(V3UtilsRouter.setMaxFeeX64, (FeeType.GAS_FEE, GAS_CAP)),
+            abi.encodeCall(V3UtilsRouter.lock, ()),
+            abi.encodeCall(V3UtilsRouter.pause, ()),
+            abi.encodeCall(V3UtilsRouter.unpause, ())
+        ];
+        for (uint256 i; i < calls.length; i++) {
+            vm.prank(operator);
+            (bool ok, bytes memory ret) = address(router).call(calls[i]);
+            assertFalse(ok);
+            assertEq(ret, _unauthorized(operator));
+            vm.prank(withdrawer);
+            (ok, ret) = address(router).call(calls[i]);
+            assertFalse(ok);
+            assertEq(ret, _unauthorized(withdrawer));
+        }
+        // admin direct (not lock: it would freeze the rest)
+        for (uint256 i; i < calls.length; i++) {
+            if (i == 10) continue;
+            vm.prank(admin);
+            (bool ok,) = address(router).call(calls[i]);
+            assertTrue(ok);
+        }
+        // and through the manager
+        vm.startPrank(admin);
+        manager.execute(address(router), abi.encodeCall(V3UtilsRouter.pause, ()));
+        assertTrue(router.paused());
+        manager.execute(address(router), abi.encodeCall(V3UtilsRouter.unpause, ()));
+        assertFalse(router.paused());
+        address ft = makeAddr("routerNewFeeTaker");
+        manager.execute(address(router), abi.encodeCall(V3UtilsRouter.setFeeTaker, (ft)));
+        assertEq(router.feeTaker(), ft);
+        vm.stopPrank();
+    }
+
+    function test_access_targetClosed_freezesPrivilegedOnly() public {
+        _setModule(MockModule.ping.selector);
+        _setUpAutomation();
+        vm.prank(admin);
+        manager.setTargetClosed(address(router), true);
+
+        vm.prank(admin);
+        vm.expectRevert(_unauthorized(admin));
+        router.pause();
+        _assertRefused(operator);
+
+        vm.prank(alice);
+        router.execute(abi.encodeCall(MockModule.ping, ()));
+    }
+
+    function test_access_delayedOperator_scheduleThenExecute() public {
+        _setUpAutomation();
+        address slow = makeAddr("routerSlowOperator");
+        vm.prank(admin);
+        manager.grantRole(RouterAccess.V3_ROUTER_OPERATOR, slow, 1 hours);
+
+        bytes memory data = abi.encodeCall(
+            V3UtilsRouter.executeAutomation,
+            (alice, address(nfpm), TOKEN_ID, uint8(AutoAction.AUTO_ADJUST), aData, aOrder, aSig)
+        );
+        bytes32 opId = manager.hashOperation(slow, address(router), data);
+        vm.prank(slow);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManager.AccessManagerNotScheduled.selector, opId));
+        router.executeAutomation(alice, address(nfpm), TOKEN_ID, uint8(AutoAction.AUTO_ADJUST), aData, aOrder, aSig);
+
+        vm.prank(slow);
+        manager.schedule(address(router), data, 0);
+        vm.warp(block.timestamp + 1 hours);
+        // same revert the immediate-operator path gives for this order, not an access error
+        _assertPassesAccess(slow);
+    }
+
+    function test_setAuthority_onlyManager() public {
+        IAccessManager m2 = ManagerSetup.deploy(admin);
+        vm.prank(admin);
+        vm.expectRevert(_unauthorized(admin));
+        router.setAuthority(address(m2));
+
+        vm.prank(admin);
+        manager.updateAuthority(address(router), address(m2));
+        assertEq(router.authority(), address(m2));
     }
 }

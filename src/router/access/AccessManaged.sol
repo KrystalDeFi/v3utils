@@ -18,9 +18,9 @@ abstract contract AccessManaged is IAccessManaged {
         bool consumingSchedule;
     }
 
-    // keccak256(abi.encode(uint256(keccak256("krystal.v3utils.router.access")) - 1)) & ~bytes32(uint256(0xff))
+    /// @dev keccak256(abi.encode(uint256(keccak256("krystal.v3utils.router.access")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 internal constant ACCESS_MANAGED_STORAGE_LOCATION =
-        keccak256(abi.encode(uint256(keccak256("krystal.v3utils.router.access")) - 1)) & ~bytes32(uint256(0xff));
+        0x42e7f8c85b08f07e095f88cdd802fc59b015c39c608d8f7c46d5a2c04c1c8600;
 
     function _accessManagedStorage() private pure returns (AccessManagedStorage storage $) {
         bytes32 slot = ACCESS_MANAGED_STORAGE_LOCATION;

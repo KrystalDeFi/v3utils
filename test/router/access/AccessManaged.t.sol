@@ -9,9 +9,6 @@ import {ManagerSetup} from "../helpers/ManagerSetup.sol";
 import {MockManaged} from "../mocks/MockManaged.sol";
 
 contract AccessManagedTest is Test {
-    bytes32 constant SLOT =
-        keccak256(abi.encode(uint256(keccak256("krystal.v3utils.router.access")) - 1)) & ~bytes32(uint256(0xff));
-
     event AuthorityUpdated(address authority);
 
     address admin = makeAddr("admin");
@@ -48,10 +45,11 @@ contract AccessManagedTest is Test {
     }
 
     function test_storageSlot_matchesErc7201() public view {
-        assertEq(
-            SLOT, keccak256(abi.encode(uint256(keccak256("krystal.v3utils.router.access")) - 1)) & ~bytes32(uint256(0xff))
-        );
-        assertEq(vm.load(address(mock), SLOT), bytes32(uint256(uint160(address(m)))));
+        bytes32 literal = 0x42e7f8c85b08f07e095f88cdd802fc59b015c39c608d8f7c46d5a2c04c1c8600;
+        // the formula and the literal baked into the contract agree...
+        assertEq(literal, keccak256(abi.encode(uint256(keccak256("krystal.v3utils.router.access")) - 1)) & ~bytes32(uint256(0xff)));
+        // ...and the contract really stores its authority there
+        assertEq(vm.load(address(mock), literal), bytes32(uint256(uint160(address(m)))));
     }
 
     function test_noAuthority_reverts() public {

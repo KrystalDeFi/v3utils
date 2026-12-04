@@ -5,6 +5,8 @@ import "forge-std/Test.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {V3UtilsRouter} from "../../../src/router/V3UtilsRouter.sol";
+import {IAccessManager} from "../../../src/router/access/IAccessManager.sol";
+import {ManagerSetup} from "../helpers/ManagerSetup.sol";
 import {CoreModify} from "../../../src/router/modules/CoreModify.sol";
 import {ICoreModify} from "../../../src/router/interfaces/ICoreModify.sol";
 import {IRouterErrors} from "../../../src/router/IRouterErrors.sol";
@@ -117,16 +119,10 @@ contract CoreModifySlippageTest is Test {
 
         vm.prank(deployer, deployer);
         router = new V3UtilsRouter();
+        IAccessManager m = ManagerSetup.deploy(admin);
         vm.prank(deployer, deployer);
-        router.initialize(
-            admin,
-            makeAddr("slipOperator"),
-            makeAddr("slipWithdrawer"),
-            address(0),
-            makeAddr("slipFeeTaker"),
-            address(0xEE),
-            0
-        );
+        router.initialize(address(m), address(0), makeAddr("slipFeeTaker"), address(0xEE), 0);
+        ManagerSetup.wireRouter(m, admin, address(router), makeAddr("slipOperator"), makeAddr("slipWithdrawer"));
         CoreModify coreModify = new CoreModify();
         vm.startPrank(admin);
         router.setAdapter(address(nfpm), adapter);

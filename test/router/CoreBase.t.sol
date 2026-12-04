@@ -4,6 +4,8 @@ pragma solidity ^0.8.0;
 import "forge-std/Test.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {V3UtilsRouter} from "../../src/router/V3UtilsRouter.sol";
+import {IAccessManager} from "../../src/router/access/IAccessManager.sol";
+import {ManagerSetup} from "./helpers/ManagerSetup.sol";
 import {IRouterErrors} from "../../src/router/IRouterErrors.sol";
 import {
     FeeType,
@@ -75,8 +77,10 @@ contract CoreBaseTest is Test, OrderV6Builder {
     function _deployRouter(address weth_, uint8 mode) internal returns (V3UtilsRouter r) {
         vm.prank(deployer, deployer);
         r = new V3UtilsRouter();
+        IAccessManager m = ManagerSetup.deploy(admin);
         vm.prank(deployer, deployer);
-        r.initialize(admin, operator, withdrawer, address(swapper), feeTaker, weth_, mode);
+        r.initialize(address(m), address(swapper), feeTaker, weth_, mode);
+        ManagerSetup.wireRouter(m, admin, address(r), operator, withdrawer);
         bytes4[11] memory sels = [
             CoreHarness.flow.selector,
             CoreHarness.receiveAndClose.selector,

@@ -91,7 +91,9 @@ contract V3UtilsRouterScript is Script {
         d.coreModify = new CoreModify();
         // Registration needs ADMIN_ROLE and only the deployer (tx.origin) can initialize, so the deployer is the first
         // admin; the roles move to ADMIN and the deployer renounces them at the end of the same broadcast.
-        d.router.initialize(deployer, operator, withdrawer, swapRouter, feeTaker, weth, nativeMode);
+        // TODO(Task 4): the manager is deployed/wired by this script; for now it is taken from the env and the deployer
+        // would need ADMIN_ROLE on it for the registration below.
+        d.router.initialize(vm.envAddress("AUTHORITY"), swapRouter, feeTaker, weth, nativeMode);
 
         _registerModules(d);
         d.orderValidator = new OrderValidator(MAX_PLATFORM_FEE_X64);
@@ -100,12 +102,8 @@ contract V3UtilsRouterScript is Script {
         d.router.setPriceGuard(address(d.priceGuard));
         _registerAdapters(d, nfpms, kinds, aero);
 
-        if (admin != deployer) {
-            d.router.grantRole(d.router.DEFAULT_ADMIN_ROLE(), admin);
-            d.router.grantRole(d.router.ADMIN_ROLE(), admin);
-            d.router.renounceRole(d.router.ADMIN_ROLE(), deployer);
-            d.router.renounceRole(d.router.DEFAULT_ADMIN_ROLE(), deployer);
-        }
+        // TODO(Task 4): role grant/renounce moved to the AccessManager; rewritten there.
+        // if (admin != deployer) { grantRole(DEFAULT_ADMIN_ROLE/ADMIN_ROLE, admin); renounceRole(...) }
         deployed = d;
 
         vm.stopBroadcast();
