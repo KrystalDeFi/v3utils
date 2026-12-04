@@ -16,18 +16,24 @@ import {AeroGaugeFarm} from "../src/router/farms/AeroGaugeFarm.sol";
 import {OrderValidator} from "../src/router/validator/OrderValidator.sol";
 import {PriceGuard} from "../src/router/price/PriceGuard.sol";
 import {AutoAction} from "../src/router/RouterTypes.sol";
+import {IAccessManager} from "../src/router/access/IAccessManager.sol";
+import {RouterAccess} from "../src/router/access/RouterAccess.sol";
+import {ManagerSetup} from "../test/router/helpers/ManagerSetup.sol";
 
-/// @notice Deploys V3UtilsRouter, its two modules, the adapters the chain needs and (with AERO_GAUGE_FACTORY) the Aero
-/// gauge farm; initializes the router and registers every module selector, automation action, adapter and farm in one
-/// broadcast. Plain CREATE (the init args differ per chain); the deployer EOA is tx.origin, so it may call `initialize`.
-/// The deployer is the temporary admin (registration needs ADMIN_ROLE): it initializes with itself as admin, registers,
-/// then grants DEFAULT_ADMIN_ROLE + ADMIN_ROLE to ADMIN and renounces both, all in the same broadcast, so it holds no
-/// role once the script ends (when ADMIN is the deployer itself, it keeps them). It never calls `lock()`: lock by hand
-/// once the deployment is checked.
-/// Env (see sample.env): PRIVATE_KEY, ADMIN, OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER, NATIVE_WETH, NATIVE_MODE
-/// (0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1, aerodrome, ramses or integral)
-/// OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137, 8453, 42161; 1..2000), and optionally AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
-/// is registered on every `aerodrome` NFPM).
+/// @notice Deploys V3UtilsRouter, its two modules, the adapters the chain needs, the OrderValidator, the PriceGuard and
+/// (with AERO_GAUGE_FACTORY) the Aero gauge farm, and initializes the router against the shared AccessManager. Plain
+/// CREATE (the init args differ per chain); the deployer EOA is tx.origin, so it may call `initialize`. The deployer
+/// needs no role anywhere: every privileged call (registries, role mapping, grants) is left to ADMIN, the manager's
+/// admin (the Safe). After the broadcast the script writes `safe-batches/v3router-<chainId>-<router>.json`, a Safe
+/// Transaction Builder batch (one `manager.multicall`) that ADMIN signs to wire the router; check it with
+/// `CheckV3UtilsRouter` afterwards. It never calls `lock()`: lock by hand once the deployment is checked.
+/// The manager is not deployed here: its address is CREATE2-derived from the fixture and ADMIN, and the script refuses to
+/// run until it has code and ADMIN holds ADMIN_ROLE on it.
+/// Env (see sample.env): PRIVATE_KEY, ADMIN (the manager's admin), OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER,
+/// NATIVE_WETH, NATIVE_MODE (0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1,
+/// aerodrome, ramses or integral), OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137,
+/// 8453, 42161; 1..2000), and optionally AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first
+/// two together; the farm is registered on every `aerodrome` NFPM).
 contract V3UtilsRouterScript is Script {
     struct Deployment {
         V3UtilsRouter router;
@@ -55,58 +61,59 @@ contract V3UtilsRouterScript is Script {
     Deployment public deployed;
     /// @dev Resolved before the broadcast starts, so a bad config fails with nothing sent.
     uint16 internal observationTarget;
+    /// @dev Per-NFPM adapter and farm (address(0) = none) the broadcast deployed, parallel to the ADAPTERS list; the batch
+    /// registers them.
+    address[] internal batchNfpms;
+    address[] internal batchAdapters;
+    address[] internal batchFarms;
 
     function run() external returns (Deployment memory d) {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
-        address admin = _required("ADMIN");
-        address operator = _required("OPERATOR");
-        address withdrawer = _required("WITHDRAWER");
         address swapRouter = _required("SWAP_ROUTER");
         require(swapRouter.code.length > 0, "SWAP_ROUTER has no code on this chain");
         address feeTaker = _required("FEE_TAKER");
         address weth = _required("NATIVE_WETH");
-        uint8 nativeMode = uint8(vm.envUint("NATIVE_MODE"));
+        uint8 nativeMode = _nativeMode();
         require(nativeMode <= 1, "NATIVE_MODE must be 0 (WRAPPED) or 1 (ENSHRINED)");
         // an ENSHRINED view with no code is skipped by the flows (they treat a codeless non-native token as absent)
         if (nativeMode == 1) require(weth.code.length > 0, "NATIVE_WETH has no code (ENSHRINED needs the token view)");
 
         Aero memory aero = Aero({
-            gaugeFactory: vm.envOr("AERO_GAUGE_FACTORY", address(0)),
-            rewardToken: vm.envOr("AERO_REWARD_TOKEN", address(0)),
-            compoundEnabled: vm.envOr("AERO_COMPOUND_ENABLED", false)
+            gaugeFactory: _addrOr("AERO_GAUGE_FACTORY"),
+            rewardToken: _addrOr("AERO_REWARD_TOKEN"),
+            compoundEnabled: keccak256(bytes(_cfg("AERO_COMPOUND_ENABLED"))) == keccak256("true")
         });
         require(
             (aero.gaugeFactory == address(0)) == (aero.rewardToken == address(0)),
             "AERO_GAUGE_FACTORY and AERO_REWARD_TOKEN go together"
         );
-        (address[] memory nfpms, string[] memory kinds) = _parseAdapters(vm.envString("ADAPTERS"));
+        (address[] memory nfpms, string[] memory kinds) = _parseAdapters(_cfg("ADAPTERS"));
 
         observationTarget = _observationTarget();
 
+        address manager = _requireManager(_required("ADMIN"));
+
         vm.startBroadcast(deployerPrivateKey);
 
-        address deployer = vm.addr(deployerPrivateKey);
         d.router = new V3UtilsRouter();
         d.coreMint = new CoreMint();
         d.coreModify = new CoreModify();
-        // Registration needs ADMIN_ROLE and only the deployer (tx.origin) can initialize, so the deployer is the first
-        // admin; the roles move to ADMIN and the deployer renounces them at the end of the same broadcast.
-        // TODO(Task 4): the manager is deployed/wired by this script; for now it is taken from the env and the deployer
-        // would need ADMIN_ROLE on it for the registration below.
-        d.router.initialize(vm.envAddress("AUTHORITY"), swapRouter, feeTaker, weth, nativeMode);
-
-        _registerModules(d);
+        // Only the deployer (tx.origin) can initialize; everything else is wired by ADMIN through the batch below.
+        d.router.initialize(manager, swapRouter, feeTaker, weth, nativeMode);
         d.orderValidator = new OrderValidator(MAX_PLATFORM_FEE_X64);
-        d.router.setOrderValidator(address(d.orderValidator));
         d.priceGuard = new PriceGuard(MAX_DEVIATION_TICKS, MAX_SLIPPAGE_X64);
-        d.router.setPriceGuard(address(d.priceGuard));
-        _registerAdapters(d, nfpms, kinds, aero);
-
-        // TODO(Task 4): role grant/renounce moved to the AccessManager; rewritten there.
-        // if (admin != deployer) { grantRole(DEFAULT_ADMIN_ROLE/ADMIN_ROLE, admin); renounceRole(...) }
+        _deployAdapters(d, nfpms, kinds, aero);
         deployed = d;
 
         vm.stopBroadcast();
+
+        _writeBatch(
+            address(d.router),
+            manager,
+            buildBatch(
+                d, manager, _required("OPERATOR"), _required("WITHDRAWER"), batchNfpms, batchAdapters, batchFarms
+            )
+        );
 
         console.log("V3UtilsRouter:", address(d.router));
         console.log("CoreMint:", address(d.coreMint));
@@ -114,24 +121,42 @@ contract V3UtilsRouterScript is Script {
         console.log("OrderValidator:", address(d.orderValidator));
         console.log("PriceGuard:", address(d.priceGuard));
         if (address(d.farm) != address(0)) console.log("AeroGaugeFarm:", address(d.farm));
-        console.log("Not locked: call lock() once the deployment is checked.");
+        console.log("Wiring batch written: sign it with ADMIN, then run CheckV3UtilsRouter. Not locked: call lock() once checked.");
     }
 
-    /// @dev One adapter per kind, shared by every NFPM of that kind; the farm goes on every `aerodrome` NFPM.
-    function _registerAdapters(Deployment memory d, address[] memory nfpms, string[] memory kinds, Aero memory aero)
+    /// @dev The manager is deployed separately (CREATE2, same address on every chain); the batch needs `admin` on it.
+    function _requireManager(address admin) internal view returns (address manager) {
+        manager = RouterAccess.managerAddress(ManagerSetup.creationCode(), admin);
+        require(manager.code.length > 0, "AccessManager not deployed");
+        (bool adminIsAdmin,) = IAccessManager(manager).hasRole(RouterAccess.ADMIN_ROLE, admin);
+        require(adminIsAdmin, "ADMIN is not the AccessManager admin");
+    }
+
+    /// @dev NATIVE_MODE; unset means WRAPPED.
+    function _nativeMode() internal view returns (uint8) {
+        string memory nm = _cfg("NATIVE_MODE");
+        return bytes(nm).length == 0 ? 0 : uint8(vm.parseUint(nm));
+    }
+
+    /// @dev One adapter per kind, shared by every NFPM of that kind; the farm goes on every `aerodrome` NFPM. Only
+    /// deploys: the registrations are in the batch.
+    function _deployAdapters(Deployment memory d, address[] memory nfpms, string[] memory kinds, Aero memory aero)
         internal
     {
-        address[5] memory adapters;
+        address[5] memory byKind;
         for (uint256 i = 0; i < nfpms.length; i++) {
             uint256 k = _kindIndex(kinds[i]);
-            if (adapters[k] == address(0)) adapters[k] = _deployAdapter(k);
-            d.router.setAdapter(nfpms[i], adapters[k]);
+            if (byKind[k] == address(0)) byKind[k] = _deployAdapter(k);
+            address farm_;
             if (k == KIND_AERODROME && aero.gaugeFactory != address(0)) {
                 if (address(d.farm) == address(0)) {
                     d.farm = new AeroGaugeFarm(aero.gaugeFactory, aero.rewardToken, aero.compoundEnabled);
                 }
-                d.router.setFarm(nfpms[i], address(d.farm));
+                farm_ = address(d.farm);
             }
+            batchNfpms.push(nfpms[i]);
+            batchAdapters.push(byKind[k]);
+            batchFarms.push(farm_);
         }
         require(
             aero.gaugeFactory == address(0) || address(d.farm) != address(0),
@@ -139,18 +164,112 @@ contract V3UtilsRouterScript is Script {
         );
     }
 
-    function _registerModules(Deployment memory d) internal {
-        d.router.setModule(ICoreMint.swapAndMint.selector, address(d.coreMint));
-        d.router.setModule(ICoreMint.swapAndIncrease.selector, address(d.coreMint));
-        d.router.setModule(ICoreModify.decreaseAndSwap.selector, address(d.coreModify));
-        d.router.setModule(ICoreModify.adjustRange.selector, address(d.coreModify));
-        d.router.setModule(ICoreModify.compound.selector, address(d.coreModify));
-        d.router.setModule(ICoreModify.harvest.selector, address(d.coreModify));
+    /// @notice The calls `ADMIN` executes (as one `manager.multicall`) to wire `d.router`: role mapping and labels,
+    /// the operator/withdrawer grants (skipped when already held), then every registry entry through
+    /// `manager.execute(router, ...)`. Never contains `lock()`.
+    function buildBatch(
+        Deployment memory d,
+        address manager,
+        address operator,
+        address withdrawer,
+        address[] memory nfpms,
+        address[] memory adapters,
+        address[] memory farms
+    ) public view returns (bytes[] memory calls) {
+        // upper bound: 2 mappings + 2 labels + 2 grants + 6 modules + 4 selectors + 2 + one per adapter and farm
+        Batch memory b = Batch(new bytes[](18 + nfpms.length * 2), 0);
+        _roleCalls(b, IAccessManager(manager), address(d.router), operator, withdrawer);
+        _registryCalls(b, IAccessManager(manager), d, nfpms, adapters, farms);
+        calls = new bytes[](b.n);
+        for (uint256 i = 0; i < b.n; i++) calls[i] = b.calls[i];
+    }
+
+    struct Batch {
+        bytes[] calls;
+        uint256 n;
+    }
+
+    function _push(Batch memory b, bytes memory c) private pure {
+        b.calls[b.n++] = c;
+    }
+
+    function _roleCalls(Batch memory b, IAccessManager m, address router, address operator, address withdrawer)
+        private
+        view
+    {
+        bytes4[] memory opSel = new bytes4[](1);
+        opSel[0] = V3UtilsRouter.executeAutomation.selector;
+        _push(b, abi.encodeCall(m.setTargetFunctionRole, (router, opSel, RouterAccess.V3_ROUTER_OPERATOR)));
+        bytes4[] memory wSel = new bytes4[](3);
+        wSel[0] = V3UtilsRouter.withdrawERC20.selector;
+        wSel[1] = V3UtilsRouter.withdrawERC721.selector;
+        wSel[2] = V3UtilsRouter.withdrawNative.selector;
+        _push(b, abi.encodeCall(m.setTargetFunctionRole, (router, wSel, RouterAccess.WITHDRAWER)));
+        _push(b, abi.encodeCall(m.labelRole, (RouterAccess.V3_ROUTER_OPERATOR, RouterAccess.V3_ROUTER_OPERATOR_LABEL)));
+        _push(b, abi.encodeCall(m.labelRole, (RouterAccess.WITHDRAWER, RouterAccess.WITHDRAWER_LABEL)));
+        (bool opHas,) = m.hasRole(RouterAccess.V3_ROUTER_OPERATOR, operator);
+        if (!opHas) _push(b, abi.encodeCall(m.grantRole, (RouterAccess.V3_ROUTER_OPERATOR, operator, 0)));
+        (bool wHas,) = m.hasRole(RouterAccess.WITHDRAWER, withdrawer);
+        if (!wHas) _push(b, abi.encodeCall(m.grantRole, (RouterAccess.WITHDRAWER, withdrawer, 0)));
+    }
+
+    function _registryCalls(
+        Batch memory b,
+        IAccessManager m,
+        Deployment memory d,
+        address[] memory nfpms,
+        address[] memory adapters,
+        address[] memory farms
+    ) private pure {
+        address router = address(d.router);
+        address mint = address(d.coreMint);
+        address modify = address(d.coreModify);
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setModule, (ICoreMint.swapAndMint.selector, mint))));
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setModule, (ICoreMint.swapAndIncrease.selector, mint))));
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setModule, (ICoreModify.decreaseAndSwap.selector, modify))));
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setModule, (ICoreModify.adjustRange.selector, modify))));
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setModule, (ICoreModify.compound.selector, modify))));
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setModule, (ICoreModify.harvest.selector, modify))));
         // executeAutomation's action -> flow mapping (AutoAction ordinals)
-        d.router.setAutoSelector(uint8(AutoAction.AUTO_ADJUST), ICoreModify.adjustRange.selector);
-        d.router.setAutoSelector(uint8(AutoAction.AUTO_EXIT), ICoreModify.decreaseAndSwap.selector);
-        d.router.setAutoSelector(uint8(AutoAction.AUTO_COMPOUND), ICoreModify.compound.selector);
-        d.router.setAutoSelector(uint8(AutoAction.AUTO_HARVEST), ICoreModify.harvest.selector);
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setAutoSelector, (uint8(AutoAction.AUTO_ADJUST), ICoreModify.adjustRange.selector))));
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setAutoSelector, (uint8(AutoAction.AUTO_EXIT), ICoreModify.decreaseAndSwap.selector))));
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setAutoSelector, (uint8(AutoAction.AUTO_COMPOUND), ICoreModify.compound.selector))));
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setAutoSelector, (uint8(AutoAction.AUTO_HARVEST), ICoreModify.harvest.selector))));
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setOrderValidator, (address(d.orderValidator)))));
+        _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setPriceGuard, (address(d.priceGuard)))));
+        for (uint256 i = 0; i < nfpms.length; i++) {
+            _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setAdapter, (nfpms[i], adapters[i]))));
+        }
+        for (uint256 i = 0; i < nfpms.length; i++) {
+            if (farms[i] != address(0)) {
+                _push(b, _exec(m, router, abi.encodeCall(V3UtilsRouter.setFarm, (nfpms[i], farms[i]))));
+            }
+        }
+    }
+
+    function _exec(IAccessManager m, address router, bytes memory data) private pure returns (bytes memory) {
+        return abi.encodeCall(m.execute, (router, data));
+    }
+
+    /// @dev Safe Transaction Builder format: one transaction, `manager.multicall(calls)`.
+    function _writeBatch(address router, address manager, bytes[] memory calls) internal {
+        string memory dir = "safe-batches";
+        vm.createDir(dir, true);
+        string memory path = string.concat(
+            dir, "/v3router-", vm.toString(block.chainid), "-", vm.toString(router), ".json"
+        );
+        bytes memory data = abi.encodeCall(IAccessManager.multicall, (calls));
+        string memory json = string.concat(
+            '{"version":"1.0","chainId":"', vm.toString(block.chainid),
+            '","createdAt":', vm.toString(block.timestamp * 1000),
+            ',"meta":{"name":"V3UtilsRouter ', vm.toString(router),
+            ' wiring","description":"AccessManager role mapping, grants and registry entries for the new router (never locks)."}',
+            ',"transactions":[{"to":"', vm.toString(manager),
+            '","value":"0","data":"', vm.toString(data),
+            '","contractMethod":null,"contractInputsValues":null}]}'
+        );
+        vm.writeFile(path, json);
+        console.log("Safe batch:", path);
     }
 
     function _deployAdapter(uint256 k) internal returns (address) {
@@ -171,7 +290,7 @@ contract V3UtilsRouterScript is Script {
         if (id == 10 || id == 137 || id == 8453) return 40;
         if (id == 56) return 100;
         if (id == 42161) return 300;
-        uint256 t = vm.envUint("OBSERVATION_TARGET"); // reverts when unset
+        uint256 t = vm.parseUint(_cfg("OBSERVATION_TARGET")); // reverts when unset
         require(t >= 1 && t <= 2000, "OBSERVATION_TARGET must be 1..2000");
         return uint16(t);
     }
@@ -187,8 +306,19 @@ contract V3UtilsRouterScript is Script {
     }
 
     function _required(string memory key) internal view returns (address a) {
-        a = vm.envAddress(key);
+        a = vm.parseAddress(_cfg(key));
         require(a != address(0), string.concat(key, " must be non-zero"));
+    }
+
+    function _addrOr(string memory key) internal view returns (address) {
+        string memory v = _cfg(key);
+        return bytes(v).length == 0 ? address(0) : vm.parseAddress(v);
+    }
+
+    /// @dev Config source: the environment (empty when unset). Virtual so tests can override single keys without
+    /// touching the process-wide environment.
+    function _cfg(string memory key) internal view virtual returns (string memory) {
+        return vm.envOr(key, string(""));
     }
 
     /// @dev `nfpm:kind,nfpm:kind` into parallel arrays.

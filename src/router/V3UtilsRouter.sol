@@ -22,11 +22,11 @@ import {AutomationPrice} from "./price/AutomationPrice.sol";
 /// @notice Fixed (non-upgradeable) entry point for every v3-style position, staked or not; it is the address users
 /// approve on NFPMs and farms. Flows run in modules chosen by selector, by DELEGATECALL, through two entry points:
 /// `execute` (users; msg.sender is the account) and `executeAutomation` (operator, under a signed order). Modules
-/// delegatecall a per-NFPM adapter and an optional per-NFPM farm. Roles, pause, reentrancy, order checks, cancel,
-/// rescue and the NFT receive guard live here.
-/// @dev Shared config and flow state is in the `RouterStorage` slot. The router's own storage (roles, pause,
-/// reentrancy, cancelled and used orders, minNonce, the order validator, position lineage and supersede state) is
-/// never written by delegatecalled code, which declares no storage.
+/// delegatecall a per-NFPM adapter and an optional per-NFPM farm. Pause, reentrancy, order checks, cancel, rescue and
+/// the NFT receive guard live here; roles live on the shared AccessManager.
+/// @dev Shared config and flow state is in the `RouterStorage` slot. The router's own storage (pause, reentrancy,
+/// cancelled and used orders, minNonce, the order validator, position lineage and supersede state; the authority
+/// sits in its own ERC-7201 slot) is never written by delegatecalled code, which declares no storage.
 ///
 /// Roles live on the shared AccessManager (`authority()`), not here: every privileged function is `restricted`. A
 /// function the manager does not map is callable by its ADMIN_ROLE (role 0) only (sets registries and config,

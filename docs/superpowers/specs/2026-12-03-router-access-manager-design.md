@@ -183,3 +183,34 @@ rotation.
   zero-delay pauser role so `pause` stays fast.
 - Other consumers (next v4 router, vault v3 automators) point at the same manager with their own
   operator role ids.
+
+## 8. As built
+
+Role table (ids and on-chain labels from `RouterAccess`; set by the deploy batch via `labelRole`):
+
+| Id | Label | Held by | Mapped functions on the router |
+|----|-------|---------|--------------------------------|
+| 0 | `ADMIN_ROLE` (manager built-in) | the Safe | every function not mapped below (registries, config, `pause`/`unpause`, `lock`, `updateAuthority`) |
+| 1 | `V3_ROUTER_OPERATOR` | the backend operator key | `executeAutomation` |
+| 2 | `WITHDRAWER` | the rescue address | `withdrawERC20`, `withdrawERC721`, `withdrawNative` |
+
+Deploy flow: `script/V3UtilsRouter.s.sol` computes the manager address from the fixture and `ADMIN`, requires it to be
+deployed with `ADMIN` as admin, deploys and `initialize`s the router against it (the deployer holds no role), and writes
+`safe-batches/v3router-<chainId>-<router>.json`: one Safe Transaction Builder transaction, `manager.multicall(calls)`.
+The calls are the two `setTargetFunctionRole` mappings, the two `labelRole`s, `grantRole` for the operator and withdrawer
+(skipped when already held, so a second router on the same manager only maps its own selectors), then
+`manager.execute(router, ...)` for the registries (6 `setModule`, 4 `setAutoSelector`, validator, guard, each adapter and
+farm). `lock()` is never in the batch. After the Safe executes it, `script/CheckV3UtilsRouter.s.sol` (`make
+check-v3router`) reads the state back and reverts on the first mismatch; `lock()` is then called by hand. The Base-fork
+`Deploy.t.sol` suite is the end-to-end test (deploy, execute the batch as the admin, check); no chain has a manager yet,
+so there was no live dry run. Operator rotation follows the §5.5 runbook unchanged.
+
+Router runtime size: 21,761 B (`test_sizes`; limit 24,576).
+
+Gas on `executeAutomation`: the access check is one `canCall` staticcall to the manager. Measured by calling
+`executeAutomation` as the operator with an unregistered NFPM (it reverts `UnsupportedNfpm` right after the check, the
+same point on both versions) from a cold state (`vm.cool` on the manager and router) on this branch against commit
+`14233c3` (the router with its own `AccessControl`, checked out in a throwaway worktree): 24,012 gas now vs 14,793 gas
+before, about +9,200 gas per automation run (the cold account access to the manager, its role/target/delay storage reads
+and the staticcall decoding, against a single local role SLOAD). A warm manager (a second run in the same transaction or
+block-level access list) costs less.

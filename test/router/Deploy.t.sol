@@ -2,7 +2,11 @@
 pragma solidity ^0.8.0;
 
 import {V3UtilsRouterScript} from "../../script/V3UtilsRouter.s.sol";
+import {CheckV3UtilsRouterScript} from "../../script/CheckV3UtilsRouter.s.sol";
 import {V3UtilsRouter} from "../../src/router/V3UtilsRouter.sol";
+import {IAccessManager} from "../../src/router/access/IAccessManager.sol";
+import {RouterAccess} from "../../src/router/access/RouterAccess.sol";
+import {IAccessManaged} from "../../src/router/access/IAccessManaged.sol";
 import {ICoreMint} from "../../src/router/interfaces/ICoreMint.sol";
 import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
 import {FeeType, AutoAction} from "../../src/router/RouterTypes.sol";
@@ -11,6 +15,24 @@ import {PriceGuard} from "../../src/router/price/PriceGuard.sol";
 import {UniV3Adapter} from "../../src/router/adapters/UniV3Adapter.sol";
 import {AerodromeAdapter} from "../../src/router/adapters/AerodromeAdapter.sol";
 import {RouterTestBase} from "./RouterTestBase.sol";
+import {ManagerSetup} from "./helpers/ManagerSetup.sol";
+
+/// @dev The script with config overrides: env vars are process-wide and forge runs tests in parallel, so the
+/// rejection cases override single keys here instead of mutating the environment.
+contract OverrideScript is V3UtilsRouterScript {
+    mapping(string => string) internal overrides;
+    mapping(string => bool) internal has;
+
+    function setOverride(string memory key, string memory value) external {
+        overrides[key] = value;
+        has[key] = true;
+    }
+
+    function _cfg(string memory key) internal view override returns (string memory) {
+        if (has[key]) return overrides[key];
+        return super._cfg(key);
+    }
+}
 
 /// @notice Runs the deploy script on a Base fork (cancun: the Aero farm reads the gauge factory).
 contract DeployTest is RouterTestBase {
@@ -22,11 +44,18 @@ contract DeployTest is RouterTestBase {
 
     uint256 internal constant DEPLOYER_KEY = 0xA11CE5;
 
+    address internal dpAdmin;
+    address internal dpOperator;
+    address internal dpWithdrawer;
+
     function _setEnv() internal {
+        dpAdmin = makeAddr("dpAdmin");
+        dpOperator = makeAddr("dpOperator");
+        dpWithdrawer = makeAddr("dpWithdrawer");
         vm.setEnv("PRIVATE_KEY", vm.toString(DEPLOYER_KEY));
-        vm.setEnv("ADMIN", vm.toString(makeAddr("dpAdmin")));
-        vm.setEnv("OPERATOR", vm.toString(makeAddr("dpOperator")));
-        vm.setEnv("WITHDRAWER", vm.toString(makeAddr("dpWithdrawer")));
+        vm.setEnv("ADMIN", vm.toString(dpAdmin));
+        vm.setEnv("OPERATOR", vm.toString(dpOperator));
+        vm.setEnv("WITHDRAWER", vm.toString(dpWithdrawer));
         address swapRouter = makeAddr("dpSwapRouter");
         vm.etch(swapRouter, hex"00"); // the router refuses a codeless swap router
         vm.setEnv("SWAP_ROUTER", vm.toString(swapRouter));
@@ -37,15 +66,67 @@ contract DeployTest is RouterTestBase {
         vm.setEnv("AERO_GAUGE_FACTORY", vm.toString(GAUGE_FACTORY));
         vm.setEnv("AERO_REWARD_TOKEN", vm.toString(AERO));
         vm.setEnv("AERO_COMPOUND_ENABLED", "true");
+        vm.setEnv("OBSERVATION_TARGET", "");
     }
 
-    function test_deploy_base_registersEverything() public {
-        vm.skip(true); // TODO(Task 4): the script is rewritten onto the AccessManager there
+    function _adaptersEnv() internal view returns (string memory) {
+        return vm.envString("ADAPTERS");
+    }
+
+    function _batchPath(address r) internal view returns (string memory) {
+        return string.concat("safe-batches/v3router-", vm.toString(block.chainid), "-", vm.toString(r), ".json");
+    }
+
+    function _readBatchData(address r, address expectedManager) internal view returns (bytes memory data) {
+        string memory json = vm.readFile(_batchPath(r));
+        assertEq(vm.parseJsonString(json, ".chainId"), vm.toString(block.chainid));
+        assertEq(vm.parseJsonString(json, ".version"), "1.0");
+        assertEq(vm.parseJsonAddress(json, ".transactions[0].to"), expectedManager, "to the manager");
+        assertEq(vm.parseJsonString(json, ".transactions[0].value"), "0");
+        assertFalse(vm.keyExistsJson(json, ".transactions[1]"), "exactly one transaction");
+        data = vm.parseJsonBytes(json, ".transactions[0].data");
+    }
+
+    function _execBatch(address m, address admin_, bytes memory data) internal {
+        vm.prank(admin_);
+        (bool ok, bytes memory ret) = m.call(data);
+        assertTrue(ok, string(ret));
+    }
+
+    /// @dev The calls inside `multicall(calls)`.
+    function decodeMulticall(bytes calldata data) external pure returns (bytes[] memory) {
+        require(bytes4(data[:4]) == IAccessManager.multicall.selector, "not a multicall");
+        return abi.decode(data[4:], (bytes[]));
+    }
+
+    function _countSelector(bytes[] memory calls, bytes4 sel) internal pure returns (uint256 n) {
+        for (uint256 i; i < calls.length; i++) {
+            if (bytes4(calls[i]) == sel) n++;
+        }
+    }
+
+    function _check(address r) internal {
+        new CheckV3UtilsRouterScript().check(r, dpOperator, dpWithdrawer, _adaptersEnv());
+    }
+
+    function test_deploy_base_batchWiresEverything() public {
         _forkBase();
         _setEnv();
+        IAccessManager m = ManagerSetup.deployCreate2(dpAdmin);
         V3UtilsRouterScript script = new V3UtilsRouterScript();
         script.run();
         (V3UtilsRouter r,,,, OrderValidator ov, PriceGuard pg) = script.deployed();
+
+        // before the batch: nothing is wired and the operator has no access
+        assertEq(r.authority(), address(m));
+        assertEq(r.module(ICoreMint.swapAndMint.selector), address(0), "not wired yet");
+        vm.prank(dpOperator);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManaged.AccessManagedUnauthorized.selector, dpOperator));
+        r.executeAutomation(address(0), address(0), 0, 0, "", "", "");
+
+        bytes memory data = _readBatchData(address(r), address(m));
+        _execBatch(address(m), dpAdmin, data);
+        _check(address(r));
 
         bytes4[6] memory sels = [
             ICoreMint.swapAndMint.selector,
@@ -56,15 +137,12 @@ contract DeployTest is RouterTestBase {
             ICoreModify.harvest.selector
         ];
         for (uint256 i = 0; i < sels.length; i++) {
-            address m = r.module(sels[i]);
-            assertGt(m.code.length, 0, "module has code");
+            assertGt(r.module(sels[i]).code.length, 0, "module has code");
         }
-        // swapAndMint/swapAndIncrease share CoreMint; the four modify flows share CoreModify
         assertEq(r.module(sels[0]), r.module(sels[1]));
         assertEq(r.module(sels[2]), r.module(sels[5]));
         assertTrue(r.module(sels[0]) != r.module(sels[2]));
 
-        // executeAutomation's action -> flow mapping
         assertEq(r.autoSelector(uint8(AutoAction.AUTO_ADJUST)), ICoreModify.adjustRange.selector, "AUTO_ADJUST");
         assertEq(r.autoSelector(uint8(AutoAction.AUTO_EXIT)), ICoreModify.decreaseAndSwap.selector, "AUTO_EXIT");
         assertEq(r.autoSelector(uint8(AutoAction.AUTO_COMPOUND)), ICoreModify.compound.selector, "AUTO_COMPOUND");
@@ -90,58 +168,135 @@ contract DeployTest is RouterTestBase {
         assertEq(r.priceGuard(), address(pg), "guard wired");
         assertEq(pg.maxDeviationTicks(), 200);
         assertEq(pg.maxSlippageX64(), 922337203685477580);
-        // Base: 40 observations on every Uni-like adapter
         assertEq(UniV3Adapter(r.adapter(UNI_NFPM)).observationTarget(), 40, "uni target");
         assertEq(AerodromeAdapter(r.adapter(AERO_NFPM)).observationTarget(), 40, "aero target");
         assertFalse(r.locked(), "never locked");
 
-        // TODO(Task 4): assert the manager's role grants instead of the old router roles
+        // the deployer holds nothing: admin is the Safe stand-in, operator/withdrawer are mapped
+        (bool isOp,) = m.hasRole(RouterAccess.V3_ROUTER_OPERATOR, dpOperator);
+        (bool isW,) = m.hasRole(RouterAccess.WITHDRAWER, dpWithdrawer);
+        (bool deployerAdmin,) = m.hasRole(RouterAccess.ADMIN_ROLE, vm.addr(DEPLOYER_KEY));
+        assertTrue(isOp && isW);
+        assertFalse(deployerAdmin, "deployer has no role");
 
         _assertUnknownChainNeedsObservationTarget();
         _assertBadConfigsRevert();
     }
 
-    /// @dev Chains outside the table need OBSERVATION_TARGET in 1..2000. Runs inside the Base test (env vars are
-    /// process-wide), on the same fork with the chain id switched; restores Base's id at the end.
+    function test_check_beforeBatch_reverts() public {
+        _forkBase();
+        _setEnv();
+        ManagerSetup.deployCreate2(dpAdmin);
+        V3UtilsRouterScript script = new V3UtilsRouterScript();
+        script.run();
+        (V3UtilsRouter r,,,,,) = script.deployed();
+        CheckV3UtilsRouterScript c = new CheckV3UtilsRouterScript();
+        string memory adapters = _adaptersEnv();
+        vm.expectRevert(bytes("executeAutomation not mapped to V3_ROUTER_OPERATOR"));
+        c.check(address(r), dpOperator, dpWithdrawer, adapters);
+    }
+
+    function test_deploy_noManager_reverts() public {
+        _forkBase();
+        _setEnv();
+        // an admin nobody deployed a manager for
+        OverrideScript script = new OverrideScript();
+        script.setOverride("ADMIN", vm.toString(makeAddr("dpOtherAdmin")));
+        vm.expectRevert(bytes("AccessManager not deployed"));
+        script.run();
+    }
+
+    function test_deploy_secondRouter_batchSkipsExistingGrants() public {
+        _forkBase();
+        _setEnv();
+        IAccessManager m = ManagerSetup.deployCreate2(dpAdmin);
+
+        V3UtilsRouterScript s1 = new V3UtilsRouterScript();
+        s1.run();
+        (V3UtilsRouter r1,,,,,) = s1.deployed();
+        bytes memory d1 = _readBatchData(address(r1), address(m));
+        bytes[] memory c1 = this.decodeMulticall(d1);
+        assertEq(_countSelector(c1, IAccessManager.grantRole.selector), 2, "first batch grants both");
+        _execBatch(address(m), dpAdmin, d1);
+
+        V3UtilsRouterScript s2 = new V3UtilsRouterScript();
+        s2.run();
+        (V3UtilsRouter r2,,,,,) = s2.deployed();
+        assertTrue(address(r2) != address(r1));
+        bytes memory d2 = _readBatchData(address(r2), address(m));
+        bytes[] memory c2 = this.decodeMulticall(d2);
+        assertEq(_countSelector(c2, IAccessManager.grantRole.selector), 0, "grants skipped");
+        assertEq(_countSelector(c2, IAccessManager.setTargetFunctionRole.selector), 2, "mapping for the new router");
+        assertEq(_countSelector(c2, IAccessManager.labelRole.selector), 2);
+        _execBatch(address(m), dpAdmin, d2);
+
+        _check(address(r2));
+        _check(address(r1));
+    }
+
+    function test_deploy_lockNeverInBatch() public {
+        _forkBase();
+        _setEnv();
+        IAccessManager m = ManagerSetup.deployCreate2(dpAdmin);
+        V3UtilsRouterScript script = new V3UtilsRouterScript();
+        script.run();
+        (V3UtilsRouter r,,,,,) = script.deployed();
+        bytes[] memory calls = this.decodeMulticall(_readBatchData(address(r), address(m)));
+        assertGt(calls.length, 0);
+        for (uint256 i; i < calls.length; i++) {
+            bytes4 outer = bytes4(calls[i]);
+            assertTrue(outer != V3UtilsRouter.lock.selector, "lock at top level");
+            if (outer == IAccessManager.execute.selector) {
+                (address target, bytes memory inner) = this.decodeExecute(calls[i]);
+                assertEq(target, address(r), "execute targets the router");
+                assertTrue(bytes4(inner) != V3UtilsRouter.lock.selector, "lock inside execute");
+            }
+        }
+        // 2 mappings + 2 labels + 2 grants + 6 modules + 4 selectors + validator + guard + 2 adapters + 1 farm
+        assertEq(calls.length, 2 + 2 + 2 + 6 + 4 + 2 + 2 + 1);
+    }
+
+    function decodeExecute(bytes calldata call_) external pure returns (address target, bytes memory inner) {
+        return abi.decode(call_[4:], (address, bytes));
+    }
+
+    /// @dev Chains outside the table need OBSERVATION_TARGET in 1..2000; the chain id is per-test VM state.
     function _assertUnknownChainNeedsObservationTarget() internal {
         vm.chainId(999);
-        vm.setEnv("OBSERVATION_TARGET", "");
-        V3UtilsRouterScript s0 = new V3UtilsRouterScript();
+        OverrideScript s0 = new OverrideScript();
+        s0.setOverride("OBSERVATION_TARGET", "");
         vm.expectRevert();
         s0.run();
 
-        vm.setEnv("OBSERVATION_TARGET", "0");
-        V3UtilsRouterScript s1 = new V3UtilsRouterScript();
+        OverrideScript s1 = new OverrideScript();
+        s1.setOverride("OBSERVATION_TARGET", "0");
         vm.expectRevert(bytes("OBSERVATION_TARGET must be 1..2000"));
         s1.run();
 
-        vm.setEnv("OBSERVATION_TARGET", "2001");
-        V3UtilsRouterScript s2 = new V3UtilsRouterScript();
+        OverrideScript s2 = new OverrideScript();
+        s2.setOverride("OBSERVATION_TARGET", "2001");
         vm.expectRevert(bytes("OBSERVATION_TARGET must be 1..2000"));
         s2.run();
 
-        vm.setEnv("OBSERVATION_TARGET", "2000");
-        V3UtilsRouterScript s3 = new V3UtilsRouterScript();
+        OverrideScript s3 = new OverrideScript();
+        s3.setOverride("OBSERVATION_TARGET", "2000");
         s3.run();
         (V3UtilsRouter r2,,,,,) = s3.deployed();
+        // adapters are registered by the batch; run it to read the target back
+        _execBatch(r2.authority(), dpAdmin, _readBatchData(address(r2), r2.authority()));
         assertEq(UniV3Adapter(r2.adapter(UNI_NFPM)).observationTarget(), 2000);
-        vm.setEnv("OBSERVATION_TARGET", "");
         vm.chainId(8453);
     }
 
-    /// @dev Env vars are process-wide and forge runs tests in parallel, so the rejection cases run in the same test
-    /// as the happy path instead of in tests of their own.
     function _assertBadConfigsRevert() internal {
-        vm.setEnv("NATIVE_MODE", "1");
-        vm.setEnv("NATIVE_WETH", vm.toString(makeAddr("noCodeView")));
-        V3UtilsRouterScript s1 = new V3UtilsRouterScript();
+        OverrideScript s1 = new OverrideScript();
+        s1.setOverride("NATIVE_MODE", "1");
+        s1.setOverride("NATIVE_WETH", vm.toString(makeAddr("noCodeView")));
         vm.expectRevert(bytes("NATIVE_WETH has no code (ENSHRINED needs the token view)"));
         s1.run();
-        vm.setEnv("NATIVE_MODE", "0");
-        vm.setEnv("NATIVE_WETH", vm.toString(WETH));
 
-        vm.setEnv("ADAPTERS", string.concat(vm.toString(UNI_NFPM), ":nope"));
-        V3UtilsRouterScript s2 = new V3UtilsRouterScript();
+        OverrideScript s2 = new OverrideScript();
+        s2.setOverride("ADAPTERS", string.concat(vm.toString(UNI_NFPM), ":nope"));
         vm.expectRevert(bytes("unknown adapter kind: nope"));
         s2.run();
     }

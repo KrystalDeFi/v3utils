@@ -16,3 +16,6 @@ go.sum
 **/*.css
 .generator/
 env/
+
+# Generated Safe batches (script/V3UtilsRouter.s.sol)
+safe-batches/

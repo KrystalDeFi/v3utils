@@ -1772,6 +1772,10 @@ contract RouterTest is Test, OrderV6Builder {
         manager.execute(address(router), abi.encodeCall(V3UtilsRouter.setFeeTaker, (ft)));
         assertEq(router.feeTaker(), ft);
         vm.stopPrank();
+        // lock last: it freezes the registries, so it is the end of the admin loop
+        vm.prank(admin);
+        router.lock();
+        assertTrue(router.locked());
     }
 
     function test_access_targetClosed_freezesPrivilegedOnly() public {
