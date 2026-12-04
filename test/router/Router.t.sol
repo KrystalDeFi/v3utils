@@ -1824,5 +1824,14 @@ contract RouterTest is Test, OrderV6Builder {
         vm.prank(admin);
         manager.updateAuthority(address(router), address(m2));
         assertEq(router.authority(), address(m2));
+
+        // lock() does not freeze the authority: the (new) manager can still replace itself on the router
+        IAccessManager m3 = ManagerSetup.deploy(admin);
+        vm.prank(admin);
+        router.lock();
+        assertTrue(router.locked());
+        vm.prank(admin);
+        m2.updateAuthority(address(router), address(m3));
+        assertEq(router.authority(), address(m3));
     }
 }

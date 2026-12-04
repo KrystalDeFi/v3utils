@@ -60,10 +60,11 @@ Considered (user picked 1 on 2026-12-03):
    and guardian.
 
 Within 1, how the router gets OZ5 semantics (my call, user offered a bump):
-- **Picked: port `AccessManaged` to 0.8.15** inside v3utils (verbatim logic from OZ v5.3.0
+- **Picked: port `AccessManaged` to 0.8.15** inside v3utils (verbatim logic from OZ at v4utils' commit 441b1c1c
   `AccessManaged.sol` + `AuthorityUtils.sol`, plus the `IAccessManager`/`IAuthority` interface subset
-  it calls). The manager contract itself is unmodified OZ 5.3.0, built and deployed from v4utils, which
-  already vendors OZ 5.3.0.
+  it calls). The manager contract itself is the unmodified OZ `AccessManager` as vendored in v4utils, which
+  is at OZ commit 441b1c1c (untagged, between v5.3.0 and v5.4.0; not the v5.3.0 tag, which would give a different
+  manager address, 0xCB45...528e).
 - Rejected: bump the whole repo to ≥0.8.20/OZ5 (rewrites deployed contracts' sources, moves pinned
   addresses); dual solc + dual OZ in one Foundry project (new remappings move every address; fragile
   build).
@@ -71,7 +72,8 @@ Within 1, how the router gets OZ5 semantics (my call, user offered a bump):
 ## 5. Design
 
 ### 5.1 The manager
-- Contract: OZ 5.3.0 `AccessManager`, unmodified. `initialAdmin` = Safe `0x9A99…06DF`.
+- Contract: OZ `AccessManager`, unmodified, at the v4utils submodule commit 441b1c1c (untagged, between v5.3.0
+  and v5.4.0; see §4). The deploy script pins the build with `CREATION_CODE_HASH` and refuses any other. `initialAdmin` = Safe `0x9A99…06DF`.
 - Built in v4utils under a **new, separate foundry profile** `accessmanager` (my call): solc 0.8.26,
   `evm_version = "paris"` (no PUSH0/MCOPY, so the same bytecode runs on every target chain),
   `optimizer_runs = 200`, `bytecode_hash = "none"`. v4utils' default profile (cancun, 10,000 runs) is
@@ -167,8 +169,9 @@ rotation.
   old key reverts, new key runs; `setAuthority` only by current authority; a role with an execution
   delay forces schedule → execute (covers the port's delayed path); granting a delayed role makes an
   immediate call revert.
-- Port fidelity: a differential test of the ported `canCallWithDelay` against the OZ 5.3.0 semantics
-  (cases: immediate, delayed, unauthorized, manager-as-caller).
+- Port fidelity: a differential test of the ported `canCallWithDelay` against the OZ semantics (cases: immediate,
+  delayed, unauthorized, manager-as-caller). **Dropped** (see §8): the port is byte-identical to OZ below the pragma
+  and behavioural tests against the real manager cover it.
 
 ## 6. Left to the builder
 - Exact salt, file/contract names for the port (suggest `src/router/access/`), fixture format.
@@ -190,7 +193,7 @@ Role table (ids and on-chain labels from `RouterAccess`; set by the deploy batch
 
 | Id | Label | Held by | Mapped functions on the router |
 |----|-------|---------|--------------------------------|
-| 0 | `ADMIN_ROLE` (manager built-in) | the Safe | every function not mapped below (registries, config, `pause`/`unpause`, `lock`, `updateAuthority`) |
+| 0 | `ADMIN_ROLE` (manager built-in) | the Safe | every function not mapped below (registries, config, `pause`/`unpause`, `lock`) |
 | 1 | `V3_ROUTER_OPERATOR` | the backend operator key | `executeAutomation` |
 | 2 | `WITHDRAWER` | the rescue address | `withdrawERC20`, `withdrawERC721`, `withdrawNative` |
 
@@ -214,3 +217,24 @@ same point on both versions) from a cold state (`vm.cool` on the manager and rou
 before, about +9,200 gas per automation run (the cold account access to the manager, its role/target/delay storage reads
 and the staticcall decoding, against a single local role SLOAD). A warm manager (a second run in the same transaction or
 block-level access list) costs less.
+
+Provenance: the `src/router/access/` ports are from OpenZeppelin Contracts as vendored in v4utils at commit 441b1c1c
+(untagged, between v5.3.0 and v5.4.0), not from the v5.3.0 tag. The manager address (0x5df2...9257 for the Safe as
+initial admin) depends on that exact commit; the v4utils deploy script pins `CREATION_CODE_HASH`.
+
+Admin handover: the manager's CREATE2 address is fixed by its initial admin (the Safe), so both scripts derive it from
+`RouterAccess.SAFE` (override: `MANAGER_INITIAL_ADMIN`, for fork tests) and separately require `ADMIN` to hold role 0;
+ADMIN_ROLE can later move to a timelock without breaking them. `updateAuthority` belongs to the manager, not the router:
+the router only has `setAuthority`, callable by the current authority alone, and `lock()` does not freeze it.
+
+`CheckV3UtilsRouter.check` (the gate before `lock()`) also asserts the router's `weth()` / `nativeMode()` equal
+`NATIVE_WETH` / `NATIVE_MODE` (which the deploy script now requires), operator and withdrawer execution delays are 0,
+the router is not closed on the manager, and every admin selector (`setModule`, `setAdapter`, `setFarm`,
+`setAutoSelector`, `setOrderValidator`, `setPriceGuard`, `setSwapRouter`, `setNativeConfig`, `setFeeTaker`,
+`setMaxFeeX64`, `lock`, `pause`, `unpause`) maps to role 0.
+
+The measured +9.2k gas on `executeAutomation` exceeds the §5.3 estimate of 5-7k (cold account access plus the manager's
+SLOADs) and is accepted.
+
+The planned §5.6 differential test of `canCallWithDelay` was dropped: the port is byte-identical to OZ below the pragma
+(verified by diff), and the behavioural tests against the real manager (delayed path, unauthorized, rotation) cover it.

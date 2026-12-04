@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Ported from OpenZeppelin Contracts v5.3.0 (access/manager/AccessManaged.sol): logic unchanged, storage moved to
+// Ported from OpenZeppelin Contracts v5.3.0 as vendored in v4utils at 441b1c1c (the lib/openzeppelin-contracts commit, between v5.3.0 and v5.4.0) (access/manager/AccessManaged.sol): logic unchanged, storage moved to
 // ERC-7201 and the constructor dropped so a proxy/router can set the authority through an initializer.
 
 pragma solidity ^0.8.0;

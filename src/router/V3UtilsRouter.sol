@@ -30,7 +30,8 @@ import {AutomationPrice} from "./price/AutomationPrice.sol";
 ///
 /// Roles live on the shared AccessManager (`authority()`), not here: every privileged function is `restricted`. A
 /// function the manager does not map is callable by its ADMIN_ROLE (role 0) only (sets registries and config,
-/// pauses, locks, and `setAuthority` via `updateAuthority`); V3_ROUTER_OPERATOR is mapped to `executeAutomation` and
+/// pauses, locks); `setAuthority` is callable only by the current authority (the manager's `updateAuthority` calls
+/// it, so the manager is the one that can replace itself); V3_ROUTER_OPERATOR is mapped to `executeAutomation` and
 /// runs signed orders; WITHDRAWER is mapped to the three `withdraw*` rescue functions.
 /// @custom:security The manager's ADMIN_ROLE has custody-level power over every approving user's positions until
 /// `lock()`; hold it behind a timelock. `lock()` does not freeze `authority`: the manager can still be replaced

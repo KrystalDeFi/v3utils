@@ -28,13 +28,15 @@ import {ManagerSetup} from "../test/router/helpers/ManagerSetup.sol";
 /// admin (the Safe). After the broadcast the script writes `safe-batches/v3router-<chainId>-<router>.json`, a Safe
 /// Transaction Builder batch (one `manager.multicall`) that ADMIN signs to wire the router; check it with
 /// `CheckV3UtilsRouter` afterwards. It never calls `lock()`: lock by hand once the deployment is checked.
-/// The manager is not deployed here: its address is CREATE2-derived from the fixture and ADMIN, and the script refuses to
-/// run until it has code and ADMIN holds ADMIN_ROLE on it.
-/// Env (see sample.env): PRIVATE_KEY, ADMIN (the manager's admin), OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER,
-/// NATIVE_WETH, NATIVE_MODE (0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1,
+/// The manager is not deployed here: its address is CREATE2-derived from the fixture and its initial admin (the Safe,
+/// `RouterAccess.SAFE`; it never changes with later admin handovers), and the script refuses to run until it has code
+/// and ADMIN holds ADMIN_ROLE on it (so ADMIN may later be a timelock).
+/// Env (see sample.env): PRIVATE_KEY, ADMIN (a holder of the manager's ADMIN_ROLE), OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER,
+/// NATIVE_WETH, NATIVE_MODE (required: 0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1,
 /// aerodrome, ramses or integral), OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137,
 /// 8453, 42161; 1..2000), and optionally AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first
-/// two together; the farm is registered on every `aerodrome` NFPM).
+/// two together; the farm is registered on every `aerodrome` NFPM; AERO_COMPOUND_ENABLED must be `true` or `false` when
+/// set). MANAGER_INITIAL_ADMIN overrides the manager's initial admin (default: the Safe); it exists for fork tests.
 contract V3UtilsRouterScript is Script {
     struct Deployment {
         V3UtilsRouter router;
@@ -82,7 +84,7 @@ contract V3UtilsRouterScript is Script {
         Aero memory aero = Aero({
             gaugeFactory: _addrOr("AERO_GAUGE_FACTORY"),
             rewardToken: _addrOr("AERO_REWARD_TOKEN"),
-            compoundEnabled: keccak256(bytes(_cfg("AERO_COMPOUND_ENABLED"))) == keccak256("true")
+            compoundEnabled: _boolOr("AERO_COMPOUND_ENABLED")
         });
         require(
             (aero.gaugeFactory == address(0)) == (aero.rewardToken == address(0)),
@@ -92,6 +94,8 @@ contract V3UtilsRouterScript is Script {
 
         observationTarget = _observationTarget();
 
+        address operator = _required("OPERATOR");
+        address withdrawer = _required("WITHDRAWER");
         address manager = _requireManager(_required("ADMIN"));
 
         vm.startBroadcast(deployerPrivateKey);
@@ -111,9 +115,7 @@ contract V3UtilsRouterScript is Script {
         _writeBatch(
             address(d.router),
             manager,
-            buildBatch(
-                d, manager, _required("OPERATOR"), _required("WITHDRAWER"), batchNfpms, batchAdapters, batchFarms
-            )
+            buildBatch(d, manager, operator, withdrawer, batchNfpms, batchAdapters, batchFarms)
         );
 
         console.log("V3UtilsRouter:", address(d.router));
@@ -125,18 +127,28 @@ contract V3UtilsRouterScript is Script {
         console.log("Wiring batch written: sign it with ADMIN, then run CheckV3UtilsRouter. Not locked: call lock() once checked.");
     }
 
-    /// @dev The manager is deployed separately (CREATE2, same address on every chain); the batch needs `admin` on it.
+    /// @dev The manager is deployed separately (CREATE2, same address on every chain, fixed by its initial admin); the
+    /// batch needs `admin` to hold ADMIN_ROLE on it.
     function _requireManager(address admin) internal view returns (address manager) {
-        manager = RouterAccess.managerAddress(ManagerSetup.creationCode(), admin);
+        address initialAdmin = _addrOr("MANAGER_INITIAL_ADMIN");
+        if (initialAdmin == address(0)) initialAdmin = RouterAccess.SAFE;
+        manager = RouterAccess.managerAddress(ManagerSetup.creationCode(), initialAdmin);
         require(manager.code.length > 0, "AccessManager not deployed");
         (bool adminIsAdmin,) = IAccessManager(manager).hasRole(RouterAccess.ADMIN_ROLE, admin);
         require(adminIsAdmin, "ADMIN is not the AccessManager admin");
     }
 
-    /// @dev NATIVE_MODE; unset means WRAPPED.
+    /// @dev NATIVE_MODE is required: a forgotten value must not silently deploy a WRAPPED router.
     function _nativeMode() internal view returns (uint8) {
         string memory nm = _cfg("NATIVE_MODE");
-        return bytes(nm).length == 0 ? 0 : uint8(vm.parseUint(nm));
+        require(bytes(nm).length > 0, "NATIVE_MODE required");
+        return uint8(vm.parseUint(nm));
+    }
+
+    /// @dev Empty means false; anything else must parse as a bool (a typo reverts instead of reading as false).
+    function _boolOr(string memory key) internal view returns (bool) {
+        string memory v = _cfg(key);
+        return bytes(v).length == 0 ? false : vm.parseBool(v);
     }
 
     /// @dev One adapter per kind, shared by every NFPM of that kind; the farm goes on every `aerodrome` NFPM. Only

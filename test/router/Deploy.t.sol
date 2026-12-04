@@ -55,6 +55,8 @@ contract DeployTest is RouterTestBase {
         dpWithdrawer = makeAddr("dpWithdrawer");
         vm.setEnv("PRIVATE_KEY", vm.toString(DEPLOYER_KEY));
         vm.setEnv("ADMIN", vm.toString(dpAdmin));
+        // forks have no manager at the Safe-derived address: the test admin is the manager's initial admin
+        vm.setEnv("MANAGER_INITIAL_ADMIN", vm.toString(dpAdmin));
         vm.setEnv("OPERATOR", vm.toString(dpOperator));
         vm.setEnv("WITHDRAWER", vm.toString(dpWithdrawer));
         address swapRouter = makeAddr("dpSwapRouter");
@@ -106,8 +108,98 @@ contract DeployTest is RouterTestBase {
         }
     }
 
+    function _expected(uint8 nativeMode) internal view returns (CheckV3UtilsRouterScript.Expected memory) {
+        return CheckV3UtilsRouterScript.Expected({
+            managerInitialAdmin: dpAdmin, admin: dpAdmin, weth: WETH, nativeMode: nativeMode
+        });
+    }
+
     function _check(address r) internal {
-        new CheckV3UtilsRouterScript().check(r, dpOperator, dpWithdrawer, _adaptersEnv());
+        new CheckV3UtilsRouterScript().check(r, dpOperator, dpWithdrawer, _adaptersEnv(), _expected(0));
+    }
+
+    /// @dev Deploys on the Base fork, wires the router through the real batch and returns it with its manager.
+    function _deployWired() internal returns (V3UtilsRouter r, IAccessManager m) {
+        _forkBase();
+        _setEnv();
+        m = ManagerSetup.deployCreate2(dpAdmin);
+        V3UtilsRouterScript script = new V3UtilsRouterScript();
+        script.run();
+        (r,,,,,) = script.deployed();
+        _execBatch(address(m), dpAdmin, _readBatchData(address(r), address(m)));
+        _check(address(r));
+    }
+
+    function test_check_nativeModeMismatch_reverts() public {
+        (V3UtilsRouter r,) = _deployWired();
+        CheckV3UtilsRouterScript c = new CheckV3UtilsRouterScript();
+        vm.expectRevert(bytes("nativeMode differs from NATIVE_MODE"));
+        c.check(address(r), dpOperator, dpWithdrawer, _adaptersEnv(), _expected(1));
+
+        CheckV3UtilsRouterScript.Expected memory e = _expected(0);
+        e.weth = makeAddr("otherWeth");
+        vm.expectRevert(bytes("weth differs from NATIVE_WETH"));
+        c.check(address(r), dpOperator, dpWithdrawer, _adaptersEnv(), e);
+    }
+
+    function test_check_adminSelectorOffRoleZero_reverts() public {
+        (V3UtilsRouter r, IAccessManager m) = _deployWired();
+        bytes4[] memory sel = new bytes4[](1);
+        sel[0] = V3UtilsRouter.pause.selector;
+        vm.prank(dpAdmin);
+        m.setTargetFunctionRole(address(r), sel, RouterAccess.V3_ROUTER_OPERATOR);
+        CheckV3UtilsRouterScript c = new CheckV3UtilsRouterScript();
+        vm.expectRevert(bytes("an admin function is not mapped to ADMIN_ROLE"));
+        c.check(address(r), dpOperator, dpWithdrawer, _adaptersEnv(), _expected(0));
+    }
+
+    function test_check_roleDelay_reverts() public {
+        (V3UtilsRouter r, IAccessManager m) = _deployWired();
+        vm.prank(dpAdmin);
+        m.grantRole(RouterAccess.V3_ROUTER_OPERATOR, dpOperator, 1 hours); // re-grant with a delay
+        CheckV3UtilsRouterScript c = new CheckV3UtilsRouterScript();
+        vm.expectRevert(bytes("V3_ROUTER_OPERATOR has an execution delay"));
+        c.check(address(r), dpOperator, dpWithdrawer, _adaptersEnv(), _expected(0));
+    }
+
+    function test_check_closedTarget_reverts() public {
+        (V3UtilsRouter r, IAccessManager m) = _deployWired();
+        vm.prank(dpAdmin);
+        m.setTargetClosed(address(r), true);
+        CheckV3UtilsRouterScript c = new CheckV3UtilsRouterScript();
+        vm.expectRevert(bytes("router is closed on the manager"));
+        c.check(address(r), dpOperator, dpWithdrawer, _adaptersEnv(), _expected(0));
+    }
+
+    /// @dev The manager address is fixed by its initial admin: a later handover of ADMIN_ROLE keeps both scripts working.
+    function test_adminHandover_scriptsStillWork() public {
+        _forkBase();
+        _setEnv();
+        IAccessManager m = ManagerSetup.deployCreate2(dpAdmin);
+        address timelock = makeAddr("dpTimelock");
+        vm.startPrank(dpAdmin);
+        m.grantRole(RouterAccess.ADMIN_ROLE, timelock, 0);
+        m.revokeRole(RouterAccess.ADMIN_ROLE, dpAdmin);
+        vm.stopPrank();
+
+        OverrideScript script = new OverrideScript();
+        script.setOverride("ADMIN", vm.toString(timelock));
+        script.run();
+        (V3UtilsRouter r,,,,,) = script.deployed();
+        _execBatch(address(m), timelock, _readBatchData(address(r), address(m)));
+        CheckV3UtilsRouterScript.Expected memory e = _expected(0);
+        e.admin = timelock;
+        new CheckV3UtilsRouterScript().check(address(r), dpOperator, dpWithdrawer, _adaptersEnv(), e);
+
+        // the retired admin no longer passes either script's ADMIN gate
+        OverrideScript old = new OverrideScript();
+        vm.expectRevert(bytes("ADMIN is not the AccessManager admin"));
+        old.run();
+        CheckV3UtilsRouterScript c2 = new CheckV3UtilsRouterScript();
+        string memory adapters = _adaptersEnv();
+        CheckV3UtilsRouterScript.Expected memory oldExp = _expected(0);
+        vm.expectRevert(bytes("ADMIN does not hold ADMIN_ROLE"));
+        c2.check(address(r), dpOperator, dpWithdrawer, adapters, oldExp);
     }
 
     function test_deploy_base_batchWiresEverything() public {
@@ -194,17 +286,24 @@ contract DeployTest is RouterTestBase {
         CheckV3UtilsRouterScript c = new CheckV3UtilsRouterScript();
         string memory adapters = _adaptersEnv();
         vm.expectRevert(bytes("executeAutomation not mapped to V3_ROUTER_OPERATOR"));
-        c.check(address(r), dpOperator, dpWithdrawer, adapters);
+        c.check(address(r), dpOperator, dpWithdrawer, adapters, _expected(0));
     }
 
     function test_deploy_noManager_reverts() public {
         _forkBase();
         _setEnv();
-        // an admin nobody deployed a manager for
+        // a manager nobody deployed
         OverrideScript script = new OverrideScript();
-        script.setOverride("ADMIN", vm.toString(makeAddr("dpOtherAdmin")));
+        script.setOverride("MANAGER_INITIAL_ADMIN", vm.toString(makeAddr("dpOtherAdmin")));
         vm.expectRevert(bytes("AccessManager not deployed"));
         script.run();
+
+        // a deployed manager, but ADMIN does not hold role 0 on it
+        ManagerSetup.deployCreate2(dpAdmin);
+        OverrideScript script2 = new OverrideScript();
+        script2.setOverride("ADMIN", vm.toString(makeAddr("dpOtherAdmin")));
+        vm.expectRevert(bytes("ADMIN is not the AccessManager admin"));
+        script2.run();
     }
 
     function test_deploy_secondRouter_batchSkipsExistingGrants() public {
@@ -287,6 +386,26 @@ contract DeployTest is RouterTestBase {
         _execBatch(r2.authority(), dpAdmin, _readBatchData(address(r2), r2.authority()));
         assertEq(UniV3Adapter(r2.adapter(UNI_NFPM)).observationTarget(), 2000);
         vm.chainId(8453);
+    }
+
+    function test_deploy_nativeModeUnset_reverts() public {
+        _forkBase();
+        _setEnv();
+        ManagerSetup.deployCreate2(dpAdmin);
+        OverrideScript s = new OverrideScript();
+        s.setOverride("NATIVE_MODE", "");
+        vm.expectRevert(bytes("NATIVE_MODE required"));
+        s.run();
+    }
+
+    function test_deploy_aeroCompoundGarbage_reverts() public {
+        _forkBase();
+        _setEnv();
+        ManagerSetup.deployCreate2(dpAdmin);
+        OverrideScript s = new OverrideScript();
+        s.setOverride("AERO_COMPOUND_ENABLED", "ture");
+        vm.expectRevert();
+        s.run();
     }
 
     function _assertBadConfigsRevert() internal {

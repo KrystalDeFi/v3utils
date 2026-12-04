@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Ported from OpenZeppelin Contracts v5.3.0 (unchanged except pragma)
+// Ported from OpenZeppelin Contracts v5.3.0 as vendored in v4utils at 441b1c1c (the lib/openzeppelin-contracts commit, between v5.3.0 and v5.4.0) (unchanged except pragma)
 // OpenZeppelin Contracts (last updated v5.0.0) (access/manager/IAuthority.sol)
 
 pragma solidity ^0.8.0;

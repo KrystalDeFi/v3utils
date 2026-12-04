@@ -14,25 +14,55 @@ import {ManagerSetup} from "../test/router/helpers/ManagerSetup.sol";
 /// AccessManager, the role mapping and memberships are in place, every module / automation selector / adapter / farm
 /// is registered, and the router is not locked yet. Reverts with a reason on the first mismatch.
 /// Env for `run`: V3ROUTER, OPERATOR, WITHDRAWER, ADAPTERS (same format as the deploy script), ADMIN (the manager's
-/// admin; defaults to the Krystal Safe), optionally AERO_GAUGE_FACTORY (then every `aerodrome` NFPM must have a farm).
+/// holder of the manager's ADMIN_ROLE; defaults to the Krystal Safe), NATIVE_WETH and NATIVE_MODE (the router's `weth()`
+/// and `nativeMode()` must equal them), optionally AERO_GAUGE_FACTORY (then every `aerodrome` NFPM must have a farm) and
+/// MANAGER_INITIAL_ADMIN (the manager's CREATE2 initial admin; default the Safe; fork tests override it).
+/// This is the gate before `lock()`: besides the wiring it asserts nothing on the manager can bypass the router's own
+/// admin/operator split (role delays, closed target, admin selectors on role 0).
 contract CheckV3UtilsRouterScript is Script {
+    /// @dev What the router is expected to be configured with.
+    struct Expected {
+        address managerInitialAdmin; // fixes the manager's CREATE2 address (the Safe in production)
+        address admin; // must hold ADMIN_ROLE on the manager
+        address weth;
+        uint8 nativeMode;
+    }
+
     function run() external view {
+        Expected memory e = Expected({
+            managerInitialAdmin: vm.envOr("MANAGER_INITIAL_ADMIN", RouterAccess.SAFE),
+            admin: vm.envOr("ADMIN", RouterAccess.SAFE),
+            weth: vm.envAddress("NATIVE_WETH"),
+            nativeMode: uint8(vm.envUint("NATIVE_MODE"))
+        });
         check(
             vm.envAddress("V3ROUTER"),
             vm.envAddress("OPERATOR"),
             vm.envAddress("WITHDRAWER"),
-            vm.envString("ADAPTERS")
+            vm.envString("ADAPTERS"),
+            e
         );
         console.log("V3UtilsRouter state OK:", vm.envAddress("V3ROUTER"));
     }
 
-    function check(address routerAddr, address operator, address withdrawer, string memory adapters) public view {
+    function check(
+        address routerAddr,
+        address operator,
+        address withdrawer,
+        string memory adapters,
+        Expected memory e
+    ) public view {
         V3UtilsRouter r = V3UtilsRouter(payable(routerAddr));
         require(routerAddr.code.length > 0, "router has no code");
-        address manager =
-            RouterAccess.managerAddress(ManagerSetup.creationCode(), vm.envOr("ADMIN", RouterAccess.SAFE));
+        address manager = RouterAccess.managerAddress(ManagerSetup.creationCode(), e.managerInitialAdmin);
         require(r.authority() == manager, "authority is not the expected AccessManager");
         IAccessManager m = IAccessManager(manager);
+        (bool adminIsAdmin,) = m.hasRole(RouterAccess.ADMIN_ROLE, e.admin);
+        require(adminIsAdmin, "ADMIN does not hold ADMIN_ROLE");
+        require(r.weth() == e.weth, "weth differs from NATIVE_WETH");
+        require(r.nativeMode() == e.nativeMode, "nativeMode differs from NATIVE_MODE");
+        require(!m.isTargetClosed(routerAddr), "router is closed on the manager");
+        _checkAdminSelectors(m, routerAddr);
 
         require(
             m.getTargetFunctionRole(routerAddr, V3UtilsRouter.executeAutomation.selector)
@@ -45,10 +75,12 @@ contract CheckV3UtilsRouterScript is Script {
                 && m.getTargetFunctionRole(routerAddr, V3UtilsRouter.withdrawNative.selector) == RouterAccess.WITHDRAWER,
             "withdraw* not mapped to WITHDRAWER"
         );
-        (bool isOp,) = m.hasRole(RouterAccess.V3_ROUTER_OPERATOR, operator);
+        (bool isOp, uint32 opDelay) = m.hasRole(RouterAccess.V3_ROUTER_OPERATOR, operator);
         require(isOp, "OPERATOR lacks V3_ROUTER_OPERATOR");
-        (bool isW,) = m.hasRole(RouterAccess.WITHDRAWER, withdrawer);
+        require(opDelay == 0, "V3_ROUTER_OPERATOR has an execution delay");
+        (bool isW, uint32 wDelay) = m.hasRole(RouterAccess.WITHDRAWER, withdrawer);
         require(isW, "WITHDRAWER lacks WITHDRAWER role");
+        require(wDelay == 0, "WITHDRAWER has an execution delay");
 
         bytes4[6] memory sels = [
             ICoreMint.swapAndMint.selector,
@@ -97,6 +129,31 @@ contract CheckV3UtilsRouterScript is Script {
             }
         }
         require(!r.locked(), "router is locked");
+    }
+
+    /// @dev Every router function that is not operator/withdrawer-mapped must stay on ADMIN_ROLE.
+    function _checkAdminSelectors(IAccessManager m, address routerAddr) internal view {
+        bytes4[13] memory sels = [
+            V3UtilsRouter.setModule.selector,
+            V3UtilsRouter.setAdapter.selector,
+            V3UtilsRouter.setFarm.selector,
+            V3UtilsRouter.setAutoSelector.selector,
+            V3UtilsRouter.setOrderValidator.selector,
+            V3UtilsRouter.setPriceGuard.selector,
+            V3UtilsRouter.setSwapRouter.selector,
+            V3UtilsRouter.setNativeConfig.selector,
+            V3UtilsRouter.setFeeTaker.selector,
+            V3UtilsRouter.setMaxFeeX64.selector,
+            V3UtilsRouter.lock.selector,
+            V3UtilsRouter.pause.selector,
+            V3UtilsRouter.unpause.selector
+        ];
+        for (uint256 i = 0; i < sels.length; i++) {
+            require(
+                m.getTargetFunctionRole(routerAddr, sels[i]) == RouterAccess.ADMIN_ROLE,
+                "an admin function is not mapped to ADMIN_ROLE"
+            );
+        }
     }
 
     // To ignore from test coverage
