@@ -4,6 +4,8 @@ pragma solidity ^0.8.0;
 import "forge-std/Test.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {V3UtilsRouter} from "../../src/router/V3UtilsRouter.sol";
+import {IAccessManager} from "../../src/router/access/IAccessManager.sol";
+import {ManagerSetup} from "./helpers/ManagerSetup.sol";
 import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
 import {AutoAction} from "../../src/router/RouterTypes.sol";
 
@@ -36,6 +38,7 @@ abstract contract RouterTestBase is Test {
     address internal routerFeeTaker = makeAddr("rtFeeTaker");
 
     V3UtilsRouter internal router;
+    IAccessManager internal manager;
 
     function _forkArbitrum() internal returns (uint256 id) {
         id = vm.createSelectFork(vm.envOr("ARBITRUM_RPC_URL", ARBITRUM_RPC_DEFAULT), ARBITRUM_BLOCK);
@@ -62,8 +65,10 @@ abstract contract RouterTestBase is Test {
         vm.prank(routerDeployer, routerDeployer);
         r = new V3UtilsRouter();
         vm.etch(routerSwapRouter, hex"00"); // a non-zero swap router needs code; flows set the real one
+        manager = ManagerSetup.deploy(routerAdmin);
         vm.prank(routerDeployer, routerDeployer);
-        r.initialize(routerAdmin, routerOperator, routerWithdrawer, routerSwapRouter, routerFeeTaker, weth_, 0);
+        r.initialize(address(manager), routerSwapRouter, routerFeeTaker, weth_, 0);
+        ManagerSetup.wireRouter(manager, routerAdmin, address(r), routerOperator, routerWithdrawer);
         router = r;
         // the deploy script's action -> flow mapping
         vm.startPrank(routerAdmin);

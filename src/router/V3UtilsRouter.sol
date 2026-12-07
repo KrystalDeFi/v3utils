@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.0;
 
-import "@openzeppelin/contracts/access/AccessControl.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -10,6 +9,7 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {SignatureValidator} from "@krystal/util-contracts/contracts/SignatureValidator.sol";
+import {AccessManaged} from "./access/AccessManaged.sol";
 import {FeeType, Position, PositionView} from "./RouterTypes.sol";
 import {OrderAuth} from "./base/OrderAuth.sol";
 import {IAdapter} from "./interfaces/IAdapter.sol";
@@ -22,16 +22,20 @@ import {AutomationPrice} from "./price/AutomationPrice.sol";
 /// @notice Fixed (non-upgradeable) entry point for every v3-style position, staked or not; it is the address users
 /// approve on NFPMs and farms. Flows run in modules chosen by selector, by DELEGATECALL, through two entry points:
 /// `execute` (users; msg.sender is the account) and `executeAutomation` (operator, under a signed order). Modules
-/// delegatecall a per-NFPM adapter and an optional per-NFPM farm. Roles, pause, reentrancy, order checks, cancel,
-/// rescue and the NFT receive guard live here.
-/// @dev Shared config and flow state is in the `RouterStorage` slot. The router's own storage (roles, pause,
-/// reentrancy, cancelled and used orders, minNonce, the order validator, position lineage and supersede state) is
-/// never written by delegatecalled code, which declares no storage.
+/// delegatecall a per-NFPM adapter and an optional per-NFPM farm. Pause, reentrancy, order checks, cancel, rescue and
+/// the NFT receive guard live here; roles live on the shared AccessManager.
+/// @dev Shared config and flow state is in the `RouterStorage` slot. The router's own storage (pause, reentrancy,
+/// cancelled and used orders, minNonce, the order validator, position lineage and supersede state; the authority
+/// sits in its own ERC-7201 slot) is never written by delegatecalled code, which declares no storage.
 ///
-/// Roles: DEFAULT_ADMIN_ROLE administers roles; ADMIN_ROLE sets registries and config, pauses and locks;
-/// OPERATOR_ROLE runs signed orders; WITHDRAWER_ROLE rescues stray assets.
-/// @custom:security ADMIN_ROLE has custody-level power over every approving user's positions until `lock()`, and
-/// DEFAULT_ADMIN_ROLE can grant itself ADMIN_ROLE, so it carries the same power; hold both behind a timelock.
+/// Roles live on the shared AccessManager (`authority()`), not here: every privileged function is `restricted`. A
+/// function the manager does not map is callable by its ADMIN_ROLE (role 0) only (sets registries and config,
+/// pauses, locks); `setAuthority` is callable only by the current authority (the manager's `updateAuthority` calls
+/// it, so the manager is the one that can replace itself); V3_ROUTER_OPERATOR is mapped to `executeAutomation` and
+/// runs signed orders; WITHDRAWER is mapped to the three `withdraw*` rescue functions.
+/// @custom:security The manager's ADMIN_ROLE has custody-level power over every approving user's positions until
+/// `lock()`; hold it behind a timelock. `lock()` does not freeze `authority`: the manager can still be replaced
+/// (`updateAuthority`) or closed, so its admin remains the root of trust.
 /// Until `lock()`, the same power covers the swappable `OrderValidator` and `PriceGuard` (a bad one can wave runs
 /// through), the registries and `setFeeTaker`. Under `lock()` an automated run is bound to the signed order: lineage
 /// and supersede decide which order applies, the validator checks its params, the guard values the whole action at a
@@ -39,12 +43,9 @@ import {AutomationPrice} from "./price/AutomationPrice.sol";
 /// order's `timeBuffer` (capped).
 /// A signed v6 order is checked for chain, NFPM, expiry, nonce, signature, cancel and one-shot use here; the action,
 /// tokenId and actionData are checked against it by the staticcalled `OrderValidator`.
-contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Receiver, OrderAuth {
+contract V3UtilsRouter is AccessManaged, Pausable, ReentrancyGuard, IERC721Receiver, OrderAuth {
     using SafeERC20 for IERC20;
 
-    bytes32 public constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
-    bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
-    bytes32 public constant WITHDRAWER_ROLE = keccak256("WITHDRAWER_ROLE");
     /// @dev The deploying tx.origin: the only address allowed to call `initialize` (front-run guard, as in Common).
     address private immutable _initializer;
 
@@ -77,15 +78,12 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         _initializer = tx.origin;
     }
 
-    /// @notice Grants DEFAULT_ADMIN_ROLE + ADMIN_ROLE to `admin`, OPERATOR_ROLE to `operator` and WITHDRAWER_ROLE
-    /// to `withdrawer`; the caller gets no role of its own (the deploy script passes itself as `admin`, registers, then
-    /// hands both admin roles to the real admin and renounces them). Sets the config and the default fee caps.
+    /// @notice Points the router at its AccessManager (`authority_`, which must have code) and sets the config and
+    /// the default fee caps. The caller gets no role; roles and the function mapping live on the manager.
     /// @param nativeMode_ 0 = WRAPPED (`weth` is a WETH9-style wrapper), 1 = ENSHRINED (`weth` is an ERC20 view of
     /// native; the scale comes from its decimals).
     function initialize(
-        address admin,
-        address operator,
-        address withdrawer,
+        address authority_,
         address swapRouter_,
         address feeTaker_,
         address weth_,
@@ -93,12 +91,10 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     ) external {
         if (msg.sender != _initializer) revert NotInitializer();
         if (_initialized) revert AlreadyInitialized();
-        if (admin == address(0) || feeTaker_ == address(0)) revert ZeroAddress();
+        if (authority_.code.length == 0) revert AccessManagedInvalidAuthority(authority_);
+        if (feeTaker_ == address(0)) revert ZeroAddress();
         _initialized = true;
-        _grantRole(DEFAULT_ADMIN_ROLE, admin);
-        _grantRole(ADMIN_ROLE, admin);
-        _grantRole(OPERATOR_ROLE, operator);
-        _grantRole(WITHDRAWER_ROLE, withdrawer);
+        _setAuthority(authority_);
         _setNativeConfig(weth_, nativeMode_);
         _checkSwapRouter(swapRouter_);
         RouterStorage.Layout storage s = RouterStorage.layout();
@@ -138,7 +134,7 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         bytes calldata actionData,
         bytes calldata order,
         bytes calldata signature
-    ) external onlyRole(OPERATOR_ROLE) nonReentrant whenNotPaused returns (bytes memory ret) {
+    ) external restricted nonReentrant whenNotPaused returns (bytes memory ret) {
         bool staked = _checkHolder(account, nfpm, tokenId);
         AutomationPrice.Run memory run;
         run.digest = _authorize(account, nfpm, tokenId, order, signature);
@@ -215,21 +211,21 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     // ---------------------------------------------------------------- registries (frozen by lock)
 
     /// @notice Registers the module `execute` delegatecalls for `selector`; `address(0)` unregisters.
-    function setModule(bytes4 selector, address module_) external onlyRole(ADMIN_ROLE) {
+    function setModule(bytes4 selector, address module_) external restricted {
         _checkTarget(module_);
         RouterStorage.layout().module[selector] = module_;
         emit ModuleSet(selector, module_);
     }
 
     /// @notice Registers the protocol adapter for `nfpm`; `address(0)` unregisters.
-    function setAdapter(address nfpm, address adapter_) external onlyRole(ADMIN_ROLE) {
+    function setAdapter(address nfpm, address adapter_) external restricted {
         _checkTarget(adapter_);
         RouterStorage.layout().adapter[nfpm] = adapter_;
         emit AdapterSet(nfpm, adapter_);
     }
 
     /// @notice Registers the farm for `nfpm`; `address(0)` unregisters.
-    function setFarm(address nfpm, address farm_) external onlyRole(ADMIN_ROLE) {
+    function setFarm(address nfpm, address farm_) external restricted {
         _checkTarget(farm_);
         RouterStorage.layout().farm[nfpm] = farm_;
         emit FarmSet(nfpm, farm_);
@@ -237,7 +233,7 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     /// @notice Maps automation `action` (off-chain: `uint8(AutoAction)`) to the flow selector `executeAutomation`
     /// runs; `bytes4(0)` unmaps it. The selector's module comes from `module`, as for `execute`.
-    function setAutoSelector(uint8 action, bytes4 selector) external onlyRole(ADMIN_ROLE) {
+    function setAutoSelector(uint8 action, bytes4 selector) external restricted {
         if (RouterStorage.layout().locked) revert Locked();
         RouterStorage.layout().autoSelector[action] = selector;
         emit AutoSelectorSet(action, selector);
@@ -245,7 +241,7 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     /// @notice Sets the `OrderValidator` that `executeAutomation` staticcalls; `address(0)` unsets it (and so stops
     /// automation).
-    function setOrderValidator(address validator_) external onlyRole(ADMIN_ROLE) {
+    function setOrderValidator(address validator_) external restricted {
         _checkTarget(validator_);
         _orderValidator = validator_;
         emit OrderValidatorSet(validator_);
@@ -253,7 +249,7 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     /// @notice Sets the `PriceGuard` that `executeAutomation` staticcalls; `address(0)` unsets it (and so stops
     /// automation).
-    function setPriceGuard(address guard_) external onlyRole(ADMIN_ROLE) {
+    function setPriceGuard(address guard_) external restricted {
         _checkTarget(guard_);
         _priceGuard = guard_;
         emit PriceGuardSet(guard_);
@@ -263,27 +259,27 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     /// @dev Frozen by lock: swaps run `swapRouter.call(swapData)` as the router, which holds users' approvals.
     /// `address(0)` turns swaps off; any other address needs code.
-    function setSwapRouter(address swapRouter_) external onlyRole(ADMIN_ROLE) {
+    function setSwapRouter(address swapRouter_) external restricted {
         if (RouterStorage.layout().locked) revert Locked();
         _checkSwapRouter(swapRouter_);
         RouterStorage.layout().swapRouter = swapRouter_;
         emit SwapRouterSet(swapRouter_);
     }
 
-    function setNativeConfig(address weth_, uint8 nativeMode_) external onlyRole(ADMIN_ROLE) {
+    function setNativeConfig(address weth_, uint8 nativeMode_) external restricted {
         if (RouterStorage.layout().locked) revert Locked();
         _setNativeConfig(weth_, nativeMode_);
     }
 
     /// @dev Never frozen: the fee taker only receives capped fees and holds no custody.
-    function setFeeTaker(address feeTaker_) external onlyRole(ADMIN_ROLE) {
+    function setFeeTaker(address feeTaker_) external restricted {
         if (feeTaker_ == address(0)) revert ZeroAddress();
         RouterStorage.layout().feeTaker = feeTaker_;
         emit FeeTakerSet(feeTaker_);
     }
 
     /// @notice After lock, a cap can only go down.
-    function setMaxFeeX64(FeeType feeType, uint64 maxFeeX64_) external onlyRole(ADMIN_ROLE) {
+    function setMaxFeeX64(FeeType feeType, uint64 maxFeeX64_) external restricted {
         RouterStorage.Layout storage s = RouterStorage.layout();
         if (s.locked && maxFeeX64_ > s.maxFeeX64[uint8(feeType)]) revert Locked();
         s.maxFeeX64[uint8(feeType)] = maxFeeX64_;
@@ -292,30 +288,30 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     /// @notice One-way: freezes the registries (module, adapter, farm, autoSelector), `swapRouter` and the native config;
     /// fee caps can then only go down.
-    function lock() external onlyRole(ADMIN_ROLE) {
+    function lock() external restricted {
         RouterStorage.layout().locked = true;
         emit LockedForever();
     }
 
-    function pause() external onlyRole(ADMIN_ROLE) {
+    function pause() external restricted {
         _pause();
     }
 
-    function unpause() external onlyRole(ADMIN_ROLE) {
+    function unpause() external restricted {
         _unpause();
     }
 
     // ---------------------------------------------------------------- rescue
 
-    function withdrawERC20(IERC20 token, address to) external onlyRole(WITHDRAWER_ROLE) {
+    function withdrawERC20(IERC20 token, address to) external restricted {
         token.safeTransfer(to, token.balanceOf(address(this)));
     }
 
-    function withdrawERC721(IERC721 nft, uint256 tokenId, address to) external onlyRole(WITHDRAWER_ROLE) {
+    function withdrawERC721(IERC721 nft, uint256 tokenId, address to) external restricted {
         nft.safeTransferFrom(address(this), to, tokenId);
     }
 
-    function withdrawNative(address to) external onlyRole(WITHDRAWER_ROLE) {
+    function withdrawNative(address to) external restricted {
         (bool ok,) = to.call{value: address(this).balance}("");
         if (!ok) revert NativeTransferFailed();
     }

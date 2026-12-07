@@ -24,9 +24,9 @@ import {IFarm} from "../../src/router/interfaces/IFarm.sol";
 contract SelectorsTest is Test {
     uint256 internal constant MAX_SIZE = 24_576;
 
-    /// @dev The router's external selectors, listed by hand from its ABI (53 entries, as `forge inspect V3UtilsRouter methodIdentifiers` lists them).
+    /// @dev The router's external selectors, listed by hand from its ABI (46 entries, as `forge inspect V3UtilsRouter methodIdentifiers` lists them).
     function _routerSelectors() internal pure returns (bytes4[] memory s) {
-        s = new bytes4[](53);
+        s = new bytes4[](46);
         uint256 i;
         s[i++] = V3UtilsRouter.execute.selector;
         s[i++] = V3UtilsRouter.executeAutomation.selector;
@@ -71,17 +71,11 @@ contract SelectorsTest is Test {
         s[i++] = bytes4(keccak256("orderValidator()"));
         s[i++] = bytes4(keccak256("lineage(address,address,uint256)"));
         s[i++] = bytes4(keccak256("DOMAIN_SEPARATOR()"));
-        s[i++] = bytes4(keccak256("ADMIN_ROLE()"));
-        s[i++] = bytes4(keccak256("OPERATOR_ROLE()"));
-        s[i++] = bytes4(keccak256("WITHDRAWER_ROLE()"));
-        s[i++] = bytes4(keccak256("DEFAULT_ADMIN_ROLE()"));
-        s[i++] = bytes4(keccak256("hasRole(bytes32,address)"));
-        s[i++] = bytes4(keccak256("getRoleAdmin(bytes32)"));
-        s[i++] = bytes4(keccak256("grantRole(bytes32,address)"));
-        s[i++] = bytes4(keccak256("revokeRole(bytes32,address)"));
-        s[i++] = bytes4(keccak256("renounceRole(bytes32,address)"));
         s[i++] = bytes4(keccak256("paused()"));
-        s[i++] = bytes4(keccak256("supportsInterface(bytes4)"));
+        // inherited from AccessManaged
+        s[i++] = bytes4(keccak256("authority()"));
+        s[i++] = bytes4(keccak256("setAuthority(address)"));
+        s[i++] = bytes4(keccak256("isConsumingScheduledOp()"));
         require(i == s.length, "selector list length");
     }
 
