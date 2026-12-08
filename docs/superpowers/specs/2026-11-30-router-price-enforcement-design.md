@@ -46,6 +46,13 @@ signed slippage is accepted by design (user, 2026-11-30): without any attacker, 
   see it, because it measures at the same prices. Deep pools make this far costlier than the gain; thin pools
   may not. Accepted as-is, no liquidity floor (user, 2026-12-01).
 - Protection from ADMIN before `lock()` (it can still swap modules), and from a compromised `feeTaker`.
+- **Value routed into the router by the swap router's call.** The router credits a flow every inflow it sees, so
+  value that reaches it mid-flow from `swapData` and is swept to the account counts as paid (§6.4). Hiding a short
+  fill this way needs value the operator does not own: permissionless payouts pay the beneficiary directly (not
+  credited); recipient-taking claims need the owner or an approved claimer as caller, which the swap router is not;
+  value the operator sends in costs what it hides. Left over: a contract that lets any caller redirect a user's funds
+  (exploitable without the router) or a swap router that pulls from an arbitrary `from` (admin-chosen, frozen by
+  `lock()`). Accepted (user, 2026-12-08, PR #66 review of R1).
 - Manual (`execute`) flows: the user is the caller and picks their own minimums. They only gain the history bump.
 
 ## 4. Anti-goals
@@ -163,11 +170,16 @@ All values in token1 at TWAP prices (`v(token, amount) = amount × price(token)`
 valueIn  = PV_fair(liquidity removed from tokenId)          // L0 − L1 at the fair price
          + v(earnings)                                       // fees collected + rewards claimed, reported by the flow
 valueOut = PV_fair(liquidity added: tokenId and the minted id)
-         + v(account balance deltas over the value set)      // incl. native
-         + v(feeTaker balance deltas over the value set)     // fees are excluded from the loss
+         + v(account balance deltas over the value set)      // incl. native; gains capped at what the flow paid it
+         + v(feeTaker balance deltas over the value set)     // gains capped at the fees the flow reported
 require valueOut >= valueIn × (1 − tolerance)
 ```
 
+- **Wallet gains are attributed (revised 2026-12-08, PR #66 review R1).** A balance gain counts only up to what the
+  flow reported paying that wallet in that token (`FlowReport.paid` for the account: the router's transfers to it and
+  farm payouts made straight to it; `FlowReport.fee` for the fee taker). A payout someone else triggers mid-run (a
+  vesting release to the account) is not value the run produced and is not credited; a decrease still counts in full.
+  The residual trust in what the router itself receives mid-flow is a non-goal (§3).
 - **Why fair-price PVs and not collected amounts:** a burn or mint at a manipulated spot price yields token amounts
   that are worth less at the fair price. Valuing the liquidity itself at the fair price is what catches path 2.
 - **Value set:** token0, token1, every token with a signed `PriceRef`, and native when `weth` is one of those.

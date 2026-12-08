@@ -203,6 +203,17 @@ contract PriceGuard is IPriceGuard {
     /// mid-run, a swap paid out to the fee taker) is not credited, so a short fill cannot hide behind it. A decrease
     /// counts in full. When the fee taker is the account, it is counted once, as the account (its fees are paid to the
     /// account, so they are in `paid*`).
+    ///
+    /// Trust boundary (accepted, spec 2026-11-30 §3 and §6.4): `paid*` is what the router sent the account, and the
+    /// router credits a flow every inflow it saw, so value that reaches the router mid-flow from the swap router's
+    /// call (`swapData`) and is swept to the account counts as paid. Using that to hide a short fill needs value the
+    /// operator does not own sent to the router: (1) permissionless payouts (vesting, merkle claims) pay the
+    /// beneficiary, not the router, and are not credited here; (2) claims that take a recipient need the owner or an
+    /// approved claimer as caller, and inside `swapData` the caller is the swap router (re-entering this router is
+    /// blocked by `nonReentrant`, and the validator keeps swap `tokenIn` to config-fixed tokens); (3) value the
+    /// operator sends in itself costs what it hides. What is left is a contract that lets any caller redirect a
+    /// user's funds (exploitable without the router), or a swap router that pulls from an arbitrary `from` (admin
+    /// chosen, frozen by `lock()`, and already a risk to users' direct approvals to it).
     function _walletDeltas(GuardRequest calldata r, Pre memory p, FlowReports calldata rep)
         private
         view
