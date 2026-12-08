@@ -18,6 +18,19 @@ struct GuardRequest {
     address[] refPools;
 }
 
+/// @notice What the flow reported during one automated run (`FlowReport`), passed to `check`.
+struct FlowReports {
+    /// @dev What the position earned (trading fees collected, farm emissions paid), gross of fees: value in.
+    address[] earnedTokens;
+    uint256[] earnedAmounts;
+    /// @dev Fees sent to the fee taker: its balance gain counts as value out only up to these.
+    address[] feeTokens;
+    uint256[] feeAmounts;
+    /// @dev What the flow paid the account: its balance gain counts as value out only up to these.
+    address[] paidTokens;
+    uint256[] paidAmounts;
+}
+
 /// @notice Stateless price guard, called by STATICCALL only: `snapshot` before a flow, `check` after it.
 interface IPriceGuard {
     error PriceDeviation(address pool);
@@ -35,16 +48,14 @@ interface IPriceGuard {
     /// @notice Spot gate, slippage cap and the pre-run state; the result is passed back to `check`.
     function snapshot(GuardRequest calldata r, bytes calldata order) external view returns (bytes memory pre);
 
-    /// @notice Whole-action value check at the pre-run TWAP prices; returns the values (in position token1). The fee
-    /// taker's balance gain counts as value out only up to the fees the flow reported (`feeTokens`/`feeAmounts`).
+    /// @notice Whole-action value check at the pre-run TWAP prices; returns the values (in position token1). The
+    /// account's and the fee taker's balance gains count as value out only up to what the flow reported paying each
+    /// (`rep.paid*`, `rep.fee*`), so a gain from anything else (a payout triggered mid-run) is not credited.
     function check(
         GuardRequest calldata r,
         bytes calldata order,
         bytes calldata pre,
         uint256 mintedTokenId,
-        address[] calldata earnedTokens,
-        uint256[] calldata earnedAmounts,
-        address[] calldata feeTokens,
-        uint256[] calldata feeAmounts
+        FlowReports calldata rep
     ) external view returns (uint256 valueIn, uint256 valueOut);
 }

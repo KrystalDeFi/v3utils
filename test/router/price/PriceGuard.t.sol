@@ -3,7 +3,7 @@ pragma solidity ^0.8.0;
 
 import "forge-std/Test.sol";
 import {PriceGuard} from "../../../src/router/price/PriceGuard.sol";
-import {IPriceGuard, GuardRequest} from "../../../src/router/interfaces/IPriceGuard.sol";
+import {IPriceGuard, GuardRequest, FlowReports} from "../../../src/router/interfaces/IPriceGuard.sol";
 import {PriceMath} from "../../../src/router/price/PriceMath.sol";
 import {Position, PoolKey} from "../../../src/router/RouterTypes.sol";
 import {OrderV6, OrderV6Enums} from "../../../src/router/order/OrderV6.sol";
@@ -29,6 +29,8 @@ contract PriceGuardTest is OrderV6Builder {
     address account = address(0xACC0);
     address feeTaker = address(0xFEE);
     address weth;
+    /// @dev Tokens `_paidUncapped` reports beyond the pool tokens, weth and native (ref tokens a test adds).
+    address[] extraPaid;
 
     function setUp() public {
         guard = new PriceGuard(200, CAP);
@@ -84,7 +86,41 @@ contract PriceGuardTest is OrderV6Builder {
         address[] memory feeTokens,
         uint256[] memory feeAmounts
     ) internal view returns (uint256, uint256) {
-        return guard.check(r, abi.encode(o), pre, minted, new address[](0), new uint256[](0), feeTokens, feeAmounts);
+        (address[] memory pt, uint256[] memory pa) = _paidUncapped();
+        return guard.check(
+            r, abi.encode(o), pre, minted, _rep(new address[](0), new uint256[](0), feeTokens, feeAmounts, pt, pa)
+        );
+    }
+
+    function _rep(
+        address[] memory et,
+        uint256[] memory ea,
+        address[] memory ft,
+        uint256[] memory fa,
+        address[] memory pt,
+        uint256[] memory pa
+    ) internal pure returns (FlowReports memory) {
+        return FlowReports(et, ea, ft, fa, pt, pa);
+    }
+
+    /// @dev A paid report that never binds: every token the tests hand the account, at a huge amount. Tests that are
+    /// about valuation use it; the account-cap tests pass their own.
+    function _paidUncapped() internal view returns (address[] memory t, uint256[] memory v) {
+        uint256 n = 4 + extraPaid.length;
+        t = new address[](n);
+        v = new uint256[](n);
+        (t[0], t[1], t[2], t[3]) = (address(token0), address(token1), weth, address(0));
+        for (uint256 i; i < extraPaid.length; ++i) {
+            t[4 + i] = extraPaid[i];
+        }
+        for (uint256 i; i < n; ++i) {
+            v[i] = 1e60;
+        }
+    }
+
+    function _none() internal pure returns (address[] memory t, uint256[] memory v) {
+        t = new address[](0);
+        v = new uint256[](0);
     }
 
     function _fees(address a, uint256 x, address b, uint256 y)
@@ -107,6 +143,7 @@ contract PriceGuardTest is OrderV6Builder {
         returns (GuardRequest memory, OrderV6 memory)
     {
         o = _withPriceRef(o, tok, nfpm, pair, 3000, 60);
+        extraPaid.push(tok);
         r.refAdapters = new address[](1);
         r.refAdapters[0] = address(adapter);
         r.refPools = new address[](1);
@@ -240,6 +277,81 @@ contract PriceGuardTest is OrderV6Builder {
         assertEq(vout, (a0 * 995) / 1000 + (a1 * 995) / 1000);
     }
 
+    // R1: the account's gain counts only up to what the flow reported paying it. A payout someone else triggers
+    // mid-run (a vesting release to the account) cannot hide a short fill.
+    function test_check_accountGain_cappedAtPaid_hidesNoShortFill() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        bytes memory pre = _snap(r, o);
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
+        _setPos(ID, 0);
+        // the flow paid 80% of the position; an outside payout tops the account up to 100%
+        uint256 p0 = (a0 * 80) / 100;
+        uint256 p1 = (a1 * 80) / 100;
+        token0.mint(account, a0);
+        token1.mint(account, a1);
+        (address[] memory pt, uint256[] memory pa) = _fees(address(token0), p0, address(token1), p1);
+        (address[] memory n, uint256[] memory na) = _none();
+        vm.expectRevert(abi.encodeWithSelector(IPriceGuard.ValueLoss.selector, _pv(L0), p0 + p1));
+        guard.check(r, abi.encode(o), pre, 0, _rep(n, na, n, na, pt, pa));
+    }
+
+    function test_check_accountGain_fullyPaid_passes() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        bytes memory pre = _snap(r, o);
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
+        _setPos(ID, 0);
+        uint256 p0 = (a0 * 995) / 1000;
+        uint256 p1 = (a1 * 995) / 1000;
+        token0.mint(account, p0);
+        token1.mint(account, p1);
+        (address[] memory pt, uint256[] memory pa) = _fees(address(token0), p0, address(token1), p1);
+        (address[] memory n, uint256[] memory na) = _none();
+        (, uint256 vout) = guard.check(r, abi.encode(o), pre, 0, _rep(n, na, n, na, pt, pa));
+        assertEq(vout, p0 + p1);
+    }
+
+    /// @dev A reported payment the account's balance does not show (a transfer-fee token) counts only as received.
+    function test_check_accountGain_belowPaid_countsGain() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        bytes memory pre = _snap(r, o);
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
+        _setPos(ID, 0);
+        token0.mint(account, (a0 * 995) / 1000);
+        token1.mint(account, (a1 * 995) / 1000);
+        (address[] memory pt, uint256[] memory pa) = _fees(address(token0), a0 * 2, address(token1), a1 * 2);
+        (address[] memory n, uint256[] memory na) = _none();
+        (, uint256 vout) = guard.check(r, abi.encode(o), pre, 0, _rep(n, na, n, na, pt, pa));
+        assertEq(vout, (a0 * 995) / 1000 + (a1 * 995) / 1000);
+    }
+
+    /// @dev Native gained by the account counts only up to native reported paid, also when weth is priced.
+    function test_check_accountNativeGain_cappedAtPaid() public {
+        weth = address(token0);
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        bytes memory pre = _snap(r, o);
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
+        _setPos(ID, 0);
+        token1.mint(account, (a1 * 995) / 1000);
+        vm.deal(account, (a0 * 995) / 1000); // a native release nobody in the flow paid
+        (address[] memory pt, uint256[] memory pa) = _fees(address(token1), (a1 * 995) / 1000, address(0), 0);
+        (address[] memory n, uint256[] memory na) = _none();
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
+        guard.check(r, abi.encode(o), pre, 0, _rep(n, na, n, na, pt, pa));
+    }
+
+    function test_check_paidLengthMismatch_reverts() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        bytes memory pre = _snap(r, o);
+        (address[] memory n, uint256[] memory na) = _none();
+        vm.expectRevert(IPriceGuard.GuardMismatch.selector);
+        guard.check(r, abi.encode(o), pre, 0, _rep(n, na, n, na, new address[](1), na));
+    }
+
     function test_check_exit_burnedPosition_counts() public {
         GuardRequest memory r = _req();
         OrderV6 memory o = _exit();
@@ -367,11 +479,23 @@ contract PriceGuardTest is OrderV6Builder {
         amts[0] = 100e18;
         // delta L worth 99.5 (of the 100 earned) passes; worth 98 reverts
         _setPos(ID, uint128(L0 + (99.5e18 * 1e18) / unit));
-        (uint256 vin,) = guard.check(r, abi.encode(o), pre, 0, toks, amts, new address[](0), new uint256[](0));
+        (uint256 vin,) = guard.check(
+            r,
+            abi.encode(o),
+            pre,
+            0,
+            _rep(toks, amts, new address[](0), new uint256[](0), new address[](0), new uint256[](0))
+        );
         assertEq(vin, 100e18);
         _setPos(ID, uint128(L0 + (98e18 * 1e18) / unit));
         vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
-        guard.check(r, abi.encode(o), pre, 0, toks, amts, new address[](0), new uint256[](0));
+        guard.check(
+            r,
+            abi.encode(o),
+            pre,
+            0,
+            _rep(toks, amts, new address[](0), new uint256[](0), new address[](0), new uint256[](0))
+        );
     }
 
     function test_check_earnedOutOfSet_ignored() public view {
@@ -382,8 +506,13 @@ contract PriceGuardTest is OrderV6Builder {
         toks[0] = address(0xB0B);
         uint256[] memory amts = new uint256[](1);
         amts[0] = 100e18;
-        (uint256 vin, uint256 vout) =
-            guard.check(r, abi.encode(o), pre, 0, toks, amts, new address[](0), new uint256[](0));
+        (uint256 vin, uint256 vout) = guard.check(
+            r,
+            abi.encode(o),
+            pre,
+            0,
+            _rep(toks, amts, new address[](0), new uint256[](0), new address[](0), new uint256[](0))
+        );
         assertEq(vin, 0);
         assertEq(vout, 0);
     }

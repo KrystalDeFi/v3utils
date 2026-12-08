@@ -29,6 +29,26 @@ contract MockSwapRouter {
         IERC20(tokenOut).safeTransfer(msg.sender, amountIn * num / den);
     }
 
+    /// @dev `swapAt`, then calls `target` with `data` before returning: operator-chosen code running mid-flow (R1).
+    function swapAtAndCall(
+        address tokenIn,
+        address tokenOut,
+        uint256 num,
+        uint256 den,
+        address target,
+        bytes calldata data
+    ) external payable {
+        uint256 amountIn = IERC20(tokenIn).allowance(msg.sender, address(this));
+        IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), amountIn);
+        IERC20(tokenOut).safeTransfer(msg.sender, amountIn * num / den);
+        (bool ok, bytes memory ret) = target.call(data);
+        if (!ok) {
+            assembly {
+                revert(add(ret, 32), mload(ret))
+            }
+        }
+    }
+
     /// @dev Pulls only `amountIn` of `tokenIn`, leaving any extra allowance in place.
     function swapExact(address tokenIn, uint256 amountIn, address tokenOut, uint256 amountOut) external payable {
         IERC20(tokenIn).safeTransferFrom(msg.sender, address(this), amountIn);

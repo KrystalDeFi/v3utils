@@ -105,14 +105,16 @@ contract AeroGaugeFarm is IFarm, IRouterErrors {
         address gauge = AeroGauge.ofToken(gaugeFactory, nfpm, tokenId);
         RouterStorage.Layout storage s = RouterStorage.layout();
         s.expectedNft = keccak256(abi.encode(nfpm, gauge, tokenId));
-        uint256 before = IERC20(_rewardToken).balanceOf(account) + IERC20(_rewardToken).balanceOf(address(this));
+        IERC20 reward = IERC20(_rewardToken);
+        uint256 beforeAccount = reward.balanceOf(account);
+        uint256 beforeRouter = reward.balanceOf(address(this));
         IAeroCLGauge(gauge).withdrawFrom(tokenId, account);
         s.expectedNft = bytes32(0);
-        // the emissions go to the account, or to the router when the account approved the claim: either way earned
-        FlowReport.earned(
-            _rewardToken,
-            IERC20(_rewardToken).balanceOf(account) + IERC20(_rewardToken).balanceOf(address(this)) - before
-        );
+        // the emissions go to the account, or to the router when the account approved the claim: either way earned;
+        // what went straight to the account was also paid to it by this flow
+        uint256 toAccount = reward.balanceOf(account) - beforeAccount;
+        FlowReport.earned(_rewardToken, toAccount + reward.balanceOf(address(this)) - beforeRouter);
+        FlowReport.paid(account, _rewardToken, toAccount);
     }
 
     /// @inheritdoc IFarm

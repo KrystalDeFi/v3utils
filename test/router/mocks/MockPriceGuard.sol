@@ -2,7 +2,7 @@
 pragma solidity ^0.8.0;
 pragma abicoder v2;
 
-import {GuardRequest} from "../../../src/router/interfaces/IPriceGuard.sol";
+import {GuardRequest, FlowReports} from "../../../src/router/interfaces/IPriceGuard.sol";
 
 /// @notice Price guard stand-in for router unit tests. The router calls it by `staticcall`, so it cannot record what
 /// it receives; a test arms an expectation (`expectCheck`) and `check` reverts `Mismatch` when the call differs.
@@ -23,6 +23,9 @@ contract MockPriceGuard {
     bytes32 public expFeeTokensHash;
     bytes32 public expFeeAmountsHash;
     bool public feesArmed;
+    bytes32 public expPaidTokensHash;
+    bytes32 public expPaidAmountsHash;
+    bool public paidArmed;
 
     function setSnapshotRevert(bytes calldata data) external {
         snapshotRevert = data;
@@ -51,6 +54,13 @@ contract MockPriceGuard {
         expFeeAmountsHash = keccak256(abi.encode(amounts));
     }
 
+    /// @dev Also expects what the flow reported paying the account (only checked when armed through this).
+    function expectPaid(address[] calldata tokens, uint256[] calldata amounts) external {
+        paidArmed = true;
+        expPaidTokensHash = keccak256(abi.encode(tokens));
+        expPaidAmountsHash = keccak256(abi.encode(amounts));
+    }
+
     function snapshot(GuardRequest calldata r, bytes calldata order) external view returns (bytes memory) {
         _bubble(snapshotRevert);
         return abi.encode(keccak256(abi.encode(r)), keccak256(order));
@@ -61,10 +71,7 @@ contract MockPriceGuard {
         bytes calldata order,
         bytes calldata pre,
         uint256 mintedTokenId,
-        address[] memory earnedTokens,
-        uint256[] memory earnedAmounts,
-        address[] memory feeTokens,
-        uint256[] memory feeAmounts
+        FlowReports calldata rep
     ) external view returns (uint256, uint256) {
         _bubble(checkRevert);
         if (keccak256(pre) != keccak256(abi.encode(keccak256(abi.encode(r)), keccak256(order)))) {
@@ -72,12 +79,16 @@ contract MockPriceGuard {
         }
         if (armed) {
             if (mintedTokenId != expMinted) revert Mismatch("minted");
-            if (keccak256(abi.encode(earnedTokens)) != expTokensHash) revert Mismatch("tokens");
-            if (keccak256(abi.encode(earnedAmounts)) != expAmountsHash) revert Mismatch("amounts");
+            if (keccak256(abi.encode(rep.earnedTokens)) != expTokensHash) revert Mismatch("tokens");
+            if (keccak256(abi.encode(rep.earnedAmounts)) != expAmountsHash) revert Mismatch("amounts");
         }
         if (feesArmed) {
-            if (keccak256(abi.encode(feeTokens)) != expFeeTokensHash) revert Mismatch("feeTokens");
-            if (keccak256(abi.encode(feeAmounts)) != expFeeAmountsHash) revert Mismatch("feeAmounts");
+            if (keccak256(abi.encode(rep.feeTokens)) != expFeeTokensHash) revert Mismatch("feeTokens");
+            if (keccak256(abi.encode(rep.feeAmounts)) != expFeeAmountsHash) revert Mismatch("feeAmounts");
+        }
+        if (paidArmed) {
+            if (keccak256(abi.encode(rep.paidTokens)) != expPaidTokensHash) revert Mismatch("paidTokens");
+            if (keccak256(abi.encode(rep.paidAmounts)) != expPaidAmountsHash) revert Mismatch("paidAmounts");
         }
         return (valueIn, valueOut);
     }

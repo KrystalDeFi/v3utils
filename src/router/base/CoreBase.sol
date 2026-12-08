@@ -482,7 +482,8 @@ abstract contract CoreBase is IRouterErrors {
         return token == address(0) ? address(this).balance : IERC20(token).balanceOf(address(this));
     }
 
-    /// @dev Sends native by call (`NativeTransferFailed()` on failure), ERC20s by `safeTransfer`.
+    /// @dev Sends native by call (`NativeTransferFailed()` on failure), ERC20s by `safeTransfer`. Under
+    /// `executeAutomation`, a payment to the run's account is reported (`FlowReport.paid`).
     function _send(address token, address to, uint256 amount) private {
         if (token == address(0)) {
             (bool ok,) = to.call{value: amount}("");
@@ -490,5 +491,6 @@ abstract contract CoreBase is IRouterErrors {
         } else {
             IERC20(token).safeTransfer(to, amount);
         }
+        FlowReport.paid(to, token, amount);
     }
 }

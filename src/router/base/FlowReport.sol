@@ -25,4 +25,15 @@ library FlowReport {
         s.feeTokens.push(token);
         s.feeAmounts.push(amount);
     }
+
+    /// @dev Appends `(token, amount)` to the router's paid list while an automated run is in flight, when `to` is the
+    /// run's account and `amount` is not zero. Called wherever the flow pays the account, so the price guard credits
+    /// the account's balance gain only up to what the flow itself delivered: a payout someone else triggers mid-run
+    /// (a vesting release, a claim on the account's behalf) is not value the run produced.
+    function paid(address to, address token, uint256 amount) internal {
+        RouterStorage.Layout storage s = RouterStorage.layout();
+        if (to != s.automationAccount || to == address(0) || amount == 0) return;
+        s.paidTokens.push(token);
+        s.paidAmounts.push(amount);
+    }
 }

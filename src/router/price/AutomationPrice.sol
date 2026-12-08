@@ -8,7 +8,7 @@ import {IOrderValidator} from "../interfaces/IOrderValidator.sol";
 import {RouterStorage} from "../RouterStorage.sol";
 import {IRouterErrors} from "../IRouterErrors.sol";
 import {IAdapter} from "../interfaces/IAdapter.sol";
-import {IPriceGuard, GuardRequest} from "../interfaces/IPriceGuard.sol";
+import {IPriceGuard, GuardRequest, FlowReports} from "../interfaces/IPriceGuard.sol";
 import {OrderV6, OrderV6Enums, PriceRef} from "../order/OrderV6.sol";
 import {PriceConstants} from "./PriceConstants.sol";
 
@@ -95,8 +95,9 @@ library AutomationPrice {
         pre = abi.decode(ret, (bytes));
     }
 
-    /// @notice The guard's whole-action value check, by STATICCALL, with the tokenId the flow minted and what it
-    /// earned and the fees it paid the fee taker (all read from `RouterStorage`); then deletes both lists. A revert bubbles unchanged. Call before the
+    /// @notice The guard's whole-action value check, by STATICCALL, with the tokenId the flow minted, what it earned,
+    /// the fees it paid the fee taker and what it paid the account (all read from `RouterStorage`); then deletes the
+    /// lists. A revert bubbles unchanged. Call before the
     /// router's `_finish` clears `mintedTokenId`. A `recurring` run (as `prepare` reported) that minted a position
     /// records its reference price.
     function check(address guard, bytes memory req, bytes calldata order, bytes memory pre, bool recurring)
@@ -105,17 +106,17 @@ library AutomationPrice {
     {
         RouterStorage.Layout storage s = RouterStorage.layout();
         GuardRequest memory r = abi.decode(req, (GuardRequest));
-        (bool ok, bytes memory ret) = guard.staticcall(
-            abi.encodeCall(
-                IPriceGuard.check,
-                (r, order, pre, s.mintedTokenId, s.earnedTokens, s.earnedAmounts, s.feeTokens, s.feeAmounts)
-            )
-        );
+        FlowReports memory rep =
+            FlowReports(s.earnedTokens, s.earnedAmounts, s.feeTokens, s.feeAmounts, s.paidTokens, s.paidAmounts);
+        (bool ok, bytes memory ret) =
+            guard.staticcall(abi.encodeCall(IPriceGuard.check, (r, order, pre, s.mintedTokenId, rep)));
         if (!ok) _bubble(ret);
         delete s.earnedTokens;
         delete s.earnedAmounts;
         delete s.feeTokens;
         delete s.feeAmounts;
+        delete s.paidTokens;
+        delete s.paidAmounts;
         if (recurring && s.mintedTokenId != 0) _recordReference(s, r.nfpm, s.mintedTokenId);
         (valueIn, valueOut) = abi.decode(ret, (uint256, uint256));
     }

@@ -45,6 +45,21 @@ contract LimitSwapper {
 }
 
 /// @dev What a run emitted, decoded from the recorded logs.
+/// @dev A vesting stand-in: anyone can release what is vested to the beneficiary, as OZ `VestingWallet.release` allows.
+contract MockVesting {
+    address public immutable token;
+    address public immutable beneficiary;
+
+    constructor(address token_, address beneficiary_) {
+        token = token_;
+        beneficiary = beneficiary_;
+    }
+
+    function release() external {
+        IERC20(token).transfer(beneficiary, IERC20(token).balanceOf(address(this)));
+    }
+}
+
 abstract contract RunLogs is AutomationOrders {
     bytes32 internal constant VALUE_CHECKED = keccak256("ValueChecked(address,bytes32,uint256,uint256)");
     bytes32 internal constant TWAP_WARMING = keccak256("TwapWarming(address,bytes32,address)");
@@ -202,6 +217,50 @@ contract PriceEnforcementTest is UniV3FlowBase, RunLogs {
         (uint256 valueIn, uint256 valueOut) = _valueChecked(vm.getRecordedLogs());
         assertEq(_liquidityOf(tokenId), 0, "exited");
         assertLt(valueOut, valueIn, "the 0.3% shortfall is visible");
+        assertGt(valueOut, valueIn * 99 / 100, "inside 1%");
+    }
+
+    // ------------------------------------------------------------------ R1: outside payouts
+
+    /// @dev A 19% short fill whose shortfall is topped up by a payout the user was already owed, released mid-swap by
+    /// operator-chosen code: the account's balance looks whole, but only what the flow paid it counts.
+    function test_exit_shortFillHiddenByOwedPayout_reverts() public {
+        (uint256 tokenId,) = _aliceMints();
+        (, int24 twap) = IAdapter(adapter).poolTicks(POOL);
+        uint256 owed = 100 ether; // far more than the shortfall: the old wallet-delta check passed this run
+        MockVesting vesting = new MockVesting(WETH, alice);
+        deal(WETH, address(vesting), owed);
+
+        uint256 perUnit = PriceMath.quote(twap, 1e12, USDC, WETH);
+        bytes memory swapData = abi.encodeCall(
+            MockSwapRouter.swapAtAndCall,
+            (USDC, WETH, perUnit * 81 / 100, 1e12, address(vesting), abi.encodeCall(MockVesting.release, ()))
+        );
+        bytes memory data = abi.encode(_exitParams(tokenId, _swapUsdcToWeth(swapData)));
+        (bytes memory order, bytes memory sig) =
+            _signV6(router, aliceKey, _orderFor(AutoAction.AUTO_EXIT, NFPM, tokenId, data));
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
+        _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_EXIT, data, order, sig);
+        assertEq(IERC20(WETH).balanceOf(address(vesting)), owed, "payout not released");
+    }
+
+    /// @dev Control: the same outside payout next to an honest fill neither helps nor hurts.
+    function test_exit_honestFillWithOwedPayout_passes() public {
+        (uint256 tokenId,) = _aliceMints();
+        MockVesting vesting = new MockVesting(WETH, alice);
+        deal(WETH, address(vesting), 1 ether);
+        (, int24 twap) = IAdapter(adapter).poolTicks(POOL);
+        uint256 perUnit = PriceMath.quote(twap, 1e12, USDC, WETH);
+        bytes memory swapData = abi.encodeCall(
+            MockSwapRouter.swapAtAndCall,
+            (USDC, WETH, perUnit * 9970 / 10_000, 1e12, address(vesting), abi.encodeCall(MockVesting.release, ()))
+        );
+        bytes memory data = abi.encode(_exitParams(tokenId, _swapUsdcToWeth(swapData)));
+        vm.recordLogs();
+        _run(tokenId, AutoAction.AUTO_EXIT, data);
+        (uint256 valueIn, uint256 valueOut) = _valueChecked(vm.getRecordedLogs());
+        assertEq(_liquidityOf(tokenId), 0, "exited");
+        assertLt(valueOut, valueIn, "the payout is not credited");
         assertGt(valueOut, valueIn * 99 / 100, "inside 1%");
     }
 
@@ -445,6 +504,24 @@ contract PriceEnforcementAeroTest is AeroFarmBase, RunLogs {
         assertEq(_bal(AERO, staker), aero0, "all AERO swapped; the emissions went through the swap, once");
         assertLt(valueOut, valueIn, "the 0.3% shortfall is visible");
         assertGt(valueOut, valueIn * 99 / 100, "inside 1%: emissions are not double counted");
+    }
+
+    /// @dev Without `approveForClaim` the gauge pays the emissions straight to the account; the farm reports them as
+    /// paid to it, so they count as value out against the earnings they were reported as, and an honest exit passes.
+    function test_auto_exit_staked_emissionsToAccount_countedAsPaid() public {
+        _approveGauge(staker, GAUGE_AW, false);
+        uint256 tokenId = _stakedAw();
+        uint256 aero0 = _bal(AERO, staker);
+        (, int24 twap) = IAdapter(adapter).poolTicks(POOL_AW);
+        vm.recordLogs();
+        _runExit(tokenId, _exitParams(tokenId, 0)); // an exact fill: any gap is uncredited value
+        (uint256 valueIn, uint256 valueOut) = _valueChecked(vm.getRecordedLogs());
+        assertEq(_liq(tokenId), 0, "exited");
+        uint256 emissions = _bal(AERO, staker) - aero0;
+        assertGt(emissions, 0, "the gauge paid the emissions to the account");
+        // uncredited, the gap would be the emissions' whole value; credited, it is rounding
+        uint256 gap = valueIn > valueOut ? valueIn - valueOut : 0;
+        assertLt(gap, PriceMath.quote(twap, emissions, AERO, WETH) / 10, "the direct emissions are credited");
     }
 
     /// @dev Emissions reaching the account do not hide a short fill: valueIn carries them too.

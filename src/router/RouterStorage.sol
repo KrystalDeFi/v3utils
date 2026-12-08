@@ -55,6 +55,11 @@ library RouterStorage {
         /// by `keccak256(abi.encode(nfpm, mintedTokenId))`. Written only by `AutomationPrice` under
         /// `executeAutomation`; 0 = no record.
         mapping(bytes32 => uint160) refSqrtPriceX96;
+        /// @dev What the flow paid the account under `executeAutomation` (router transfers to it, and farm payouts made
+        /// straight to it), reported through `FlowReport.paid`; the price guard credits the account's balance gain
+        /// only up to these. Deleted after.
+        address[] paidTokens;
+        uint256[] paidAmounts;
     }
 
     function layout() internal pure returns (Layout storage l) {
