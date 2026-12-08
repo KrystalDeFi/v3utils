@@ -44,6 +44,9 @@ interface IIntegralPool {
 /// See `AdapterBase`.
 contract AlgebraIntegralAdapter is AdapterBase {
     bytes4 private constant GET_TIMEPOINTS = bytes4(keccak256("getTimepoints(uint32[])"));
+    /// @dev Algebra Integral `Plugins.BEFORE_SWAP_FLAG`: the pool calls the plugin's `beforeSwap`, which writes its
+    /// timepoints, only while this bit of `globalState().pluginConfig` is set.
+    uint8 private constant BEFORE_SWAP_FLAG = 1;
 
     function _position(address nfpm, uint256 tokenId) internal view override returns (Position memory p) {
         (,, address token0, address token1, address deployer, int24 tickLower, int24 tickUpper, uint128 liquidity,,,,) =
@@ -70,8 +73,9 @@ contract AlgebraIntegralAdapter is AdapterBase {
     }
 
     /// @dev Integral pools keep their oracle in a plugin (`plugin()`), which grows its own timepoints. `ready` is
-    /// always true when it returns: a pool whose plugin is missing or serves no `getTimepoints` can never be ready, so
-    /// it reverts `TwapUnavailable(pool)` (spec §6.2) instead of warming forever.
+    /// always true when it returns: a pool whose plugin is missing, not fed by the pool (`BEFORE_SWAP_FLAG` off) or
+    /// serves no `getTimepoints` can never be ready, so it reverts `TwapUnavailable(pool)` (spec §6.2) instead of
+    /// warming forever.
     function ensureObservations(address nfpm, PoolKey calldata key)
         external
         payable
@@ -80,23 +84,31 @@ contract AlgebraIntegralAdapter is AdapterBase {
     {
         pool_ = _pool(nfpm, key);
         if (pool_ == address(0)) revert TwapUnavailable(address(0));
-        address plugin_ = _plugin(pool_);
+        (, address plugin_) = _fedPlugin(pool_);
         if (plugin_ != address(0)) (ready,) = UniOracleLib.twapOf(plugin_, GET_TIMEPOINTS);
         if (!ready) revert TwapUnavailable(pool_);
     }
 
     function poolTicks(address pool_) external view returns (int24 spot, int24 twap) {
-        (, spot,) = PoolStateLib.read(pool_, bytes4(keccak256("globalState()")));
-        address plugin_ = _plugin(pool_);
+        address plugin_;
+        (spot, plugin_) = _fedPlugin(pool_);
         bool ok;
         if (plugin_ != address(0)) (ok, twap) = UniOracleLib.twapOf(plugin_, GET_TIMEPOINTS);
         if (!ok) revert TwapUnavailable(pool_);
     }
 
-    function _plugin(address pool_) private view returns (address) {
-        (bool ok, bytes memory ret) = pool_.staticcall(abi.encodeWithSignature("plugin()"));
-        if (!ok || ret.length < 32) return address(0);
-        return abi.decode(ret, (address));
+    /// @dev The pool's spot tick and its oracle plugin, or zero when it has none or does not feed it: without
+    /// `BEFORE_SWAP_FLAG` the plugin writes no timepoints, and `getTimepoints` extrapolates at the current tick, so
+    /// the "TWAP" would be spot and both price checks would pass at a pushed price (as Algebra's own
+    /// `VolatilityOracleInteractions` checks).
+    function _fedPlugin(address pool_) private view returns (int24 spot, address plugin_) {
+        (bool ok, bytes memory ret) = pool_.staticcall(abi.encodeWithSignature("globalState()"));
+        require(ok && ret.length >= 128, "AlgebraIntegralAdapter: state");
+        uint8 pluginConfig;
+        (, spot,, pluginConfig) = abi.decode(ret, (uint160, int24, uint16, uint8));
+        if (pluginConfig & BEFORE_SWAP_FLAG == 0) return (spot, address(0));
+        (ok, ret) = pool_.staticcall(abi.encodeWithSignature("plugin()"));
+        if (ok && ret.length >= 32) plugin_ = abi.decode(ret, (address));
     }
 
     function _pool(address nfpm, address token0, address token1, address deployer) private view returns (address) {

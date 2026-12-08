@@ -30,14 +30,20 @@ contract MockIntegralPlugin {
 contract MockIntegralPool {
     address public plugin;
     int24 public tick;
+    /// @dev THENA V3's live pools report 195 (before/after swap, after init, dynamic fee).
+    uint8 public pluginConfig = 195;
 
     constructor(address plugin_, int24 tick_) {
         plugin = plugin_;
         tick = tick_;
     }
 
+    function setPluginConfig(uint8 c) external {
+        pluginConfig = c;
+    }
+
     function globalState() external view returns (uint160, int24, uint16, uint8, uint16, bool) {
-        return (1 << 96, tick, 100, 0, 0, true);
+        return (1 << 96, tick, 100, pluginConfig, 0, true);
     }
 
     function tickSpacing() external pure returns (int24) {
@@ -119,6 +125,17 @@ contract AlgebraIntegralAdapterTest is AdapterConformance {
         assertEq(spot, 123);
         assertEq(twap, -8);
         plugin.set(false, 0, 0);
+        vm.expectRevert(abi.encodeWithSelector(IRouterErrors.TwapUnavailable.selector, address(mp)));
+        AlgebraIntegralAdapter(f.adapter).poolTicks(address(mp));
+    }
+
+    /// @dev R8: a plugin the pool does not call before swaps writes no timepoints, so its "TWAP" extrapolates at
+    /// spot. Without `BEFORE_SWAP_FLAG` the pool has no usable oracle, even though `getTimepoints` answers.
+    function test_poolTicks_pluginNotFed_reverts() public {
+        MockIntegralPlugin plugin = new MockIntegralPlugin();
+        MockIntegralPool mp = new MockIntegralPool(address(plugin), 123);
+        plugin.set(true, 1000, 550);
+        mp.setPluginConfig(195 & ~uint8(1)); // everything but BEFORE_SWAP_FLAG
         vm.expectRevert(abi.encodeWithSelector(IRouterErrors.TwapUnavailable.selector, address(mp)));
         AlgebraIntegralAdapter(f.adapter).poolTicks(address(mp));
     }
