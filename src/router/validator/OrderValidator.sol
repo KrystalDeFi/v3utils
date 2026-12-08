@@ -189,6 +189,7 @@ contract OrderValidator is IOrderValidator {
         for (uint256 i; i < swaps.length; ++i) {
             address out = swaps[i].tokenOut;
             if (out != t0 && out != t1) revert WrongSwapToken();
+            _checkIn(swaps[i].tokenIn, v);
         }
         _rewardUnswapped(swaps, o, v);
     }
@@ -203,8 +204,16 @@ contract OrderValidator is IOrderValidator {
         if (destToken != want) revert WrongDestToken();
         for (uint256 i; i < swaps.length; ++i) {
             if (swaps[i].tokenOut != want) revert WrongSwapToken();
+            _checkIn(swaps[i].tokenIn, v);
         }
         _rewardUnswapped(swaps, o, v);
+    }
+
+    /// @dev A swap's `tokenIn` must be a pool token, the farm's reward, `weth` or native. The flow calls `tokenIn`
+    /// (`balanceOf`, `approve`, `transfer`), so any other address would run operator-chosen code mid-flow.
+    function _checkIn(address t, PositionView calldata v) private pure {
+        if (t != v.position.key.token0 && t != v.position.key.token1 && t != v.weth && t != address(0) && t != v.reward)
+        revert WrongSwapToken();
     }
 
     /// @dev Price refs must name a pool token as `pairToken` and a non-pool, non-native token as `token`.

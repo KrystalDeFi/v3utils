@@ -651,6 +651,54 @@ contract OrderValidatorTest is OrderV6Builder {
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T1, false), pv);
     }
 
+    // ---------- swap tokenIn (R2) ----------
+
+    /// @dev Any `tokenIn` other than a pool token, the farm's reward, weth or native is operator-chosen code.
+    function test_swapTokenIn_foreign_reverts_everyFlow() public {
+        address evil = address(0xE111);
+        AdjustRangeParams memory a = _adjust();
+        a.swaps = _swap(T0);
+        a.swaps[0].tokenIn = evil;
+        _expect(IOrderValidator.WrongSwapToken.selector);
+        _run(AutoAction.AUTO_ADJUST, abi.encode(a), _rebalance(), _pv());
+
+        DecreaseAndSwapParams memory e = _exitP(LIQ, T1);
+        e.swaps = _swap(T1);
+        e.swaps[0].tokenIn = evil;
+        _expect(IOrderValidator.WrongSwapToken.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(e), _exitOrder(NFPM, ID, T1, false), _pv());
+
+        CompoundParams memory c = _compoundP();
+        c.swaps = _swap(T0);
+        c.swaps[0].tokenIn = evil;
+        _expect(IOrderValidator.WrongSwapToken.selector);
+        _run(AutoAction.AUTO_COMPOUND, abi.encode(c), _compoundOrder(NFPM, ID), _pv());
+
+        HarvestParams memory h = _harvestP(T2);
+        h.swaps = _swap(T2);
+        h.swaps[0].tokenIn = evil;
+        _expect(IOrderValidator.WrongSwapToken.selector);
+        _run(AutoAction.AUTO_HARVEST, abi.encode(h), _harvestRef(T2), _pv());
+    }
+
+    /// @dev A wallet position has no farm reward, so a reward-looking `tokenIn` is foreign there.
+    function test_swapTokenIn_rewardOnWalletPosition_reverts() public {
+        CompoundParams memory c = _compoundP();
+        c.swaps = _swap(T0);
+        c.swaps[0].tokenIn = RW; // no farm: pv.reward is zero, so RW is foreign
+        _expect(IOrderValidator.WrongSwapToken.selector);
+        _run(AutoAction.AUTO_COMPOUND, abi.encode(c), _compoundOrder(NFPM, ID), _pv());
+    }
+
+    function test_swapTokenIn_poolWethNative_pass() public view {
+        DecreaseAndSwapParams memory e = _exitP(LIQ, T1);
+        e.swaps = new SwapParams[](3);
+        (e.swaps[0].tokenIn, e.swaps[0].tokenOut) = (T0, T1);
+        (e.swaps[1].tokenIn, e.swaps[1].tokenOut) = (WETH, T1);
+        (e.swaps[2].tokenIn, e.swaps[2].tokenOut) = (address(0), T1);
+        _run(AutoAction.AUTO_EXIT, abi.encode(e), _exitOrder(NFPM, ID, T1, false), _pv());
+    }
+
     // ---------- type gate ----------
 
     /// @dev Params that pass every check for `(orderType, action)`, or empty for a non-table pair.
