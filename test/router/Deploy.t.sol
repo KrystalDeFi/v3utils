@@ -108,7 +108,7 @@ contract DeployTest is RouterTestBase {
         _assertBadConfigsRevert();
     }
 
-    /// @dev Chains outside the table need OBSERVATION_TARGET in 1..2000. Runs inside the Base test (env vars are
+    /// @dev Chains outside the table need OBSERVATION_TARGET in 1..100. Runs inside the Base test (env vars are
     /// process-wide), on the same fork with the chain id switched; restores Base's id at the end.
     function _assertUnknownChainNeedsObservationTarget() internal {
         vm.chainId(999);
@@ -119,19 +119,19 @@ contract DeployTest is RouterTestBase {
 
         vm.setEnv("OBSERVATION_TARGET", "0");
         V3UtilsRouterScript s1 = new V3UtilsRouterScript();
-        vm.expectRevert(bytes("OBSERVATION_TARGET must be 1..2000"));
+        vm.expectRevert(bytes("OBSERVATION_TARGET must be 1..100"));
         s1.run();
 
-        vm.setEnv("OBSERVATION_TARGET", "2001");
+        vm.setEnv("OBSERVATION_TARGET", "101");
         V3UtilsRouterScript s2 = new V3UtilsRouterScript();
-        vm.expectRevert(bytes("OBSERVATION_TARGET must be 1..2000"));
+        vm.expectRevert(bytes("OBSERVATION_TARGET must be 1..100"));
         s2.run();
 
-        vm.setEnv("OBSERVATION_TARGET", "2000");
+        vm.setEnv("OBSERVATION_TARGET", "100");
         V3UtilsRouterScript s3 = new V3UtilsRouterScript();
         s3.run();
         (V3UtilsRouter r2,,,,,) = s3.deployed();
-        assertEq(UniV3Adapter(r2.adapter(UNI_NFPM)).observationTarget(), 2000);
+        assertEq(UniV3Adapter(r2.adapter(UNI_NFPM)).observationTarget(), 100);
         vm.setEnv("OBSERVATION_TARGET", "");
         vm.chainId(8453);
     }
@@ -139,6 +139,13 @@ contract DeployTest is RouterTestBase {
     /// @dev Env vars are process-wide and forge runs tests in parallel, so the rejection cases run in the same test
     /// as the happy path instead of in tests of their own.
     function _assertBadConfigsRevert() internal {
+        // 256 must not truncate to 0 (WRAPPED)
+        vm.setEnv("NATIVE_MODE", "256");
+        V3UtilsRouterScript s0 = new V3UtilsRouterScript();
+        vm.expectRevert(bytes("NATIVE_MODE must be 0 (WRAPPED) or 1 (ENSHRINED)"));
+        s0.run();
+        vm.setEnv("NATIVE_MODE", "0");
+
         vm.setEnv("NATIVE_MODE", "1");
         vm.setEnv("NATIVE_WETH", vm.toString(makeAddr("noCodeView")));
         V3UtilsRouterScript s1 = new V3UtilsRouterScript();

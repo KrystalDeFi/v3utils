@@ -65,8 +65,9 @@ contract V3UtilsRouterScript is Script {
         require(swapRouter.code.length > 0, "SWAP_ROUTER has no code on this chain");
         address feeTaker = _required("FEE_TAKER");
         address weth = _required("NATIVE_WETH");
-        uint8 nativeMode = uint8(vm.envUint("NATIVE_MODE"));
-        require(nativeMode <= 1, "NATIVE_MODE must be 0 (WRAPPED) or 1 (ENSHRINED)");
+        uint256 nativeModeRaw = vm.envUint("NATIVE_MODE"); // checked before the cast, so 256 is not mode 0
+        require(nativeModeRaw <= 1, "NATIVE_MODE must be 0 (WRAPPED) or 1 (ENSHRINED)");
+        uint8 nativeMode = uint8(nativeModeRaw);
         // an ENSHRINED view with no code is skipped by the flows (they treat a codeless non-native token as absent)
         if (nativeMode == 1) require(weth.code.length > 0, "NATIVE_WETH has no code (ENSHRINED needs the token view)");
 
@@ -164,17 +165,18 @@ contract V3UtilsRouterScript is Script {
         return address(new AlgebraIntegralAdapter());
     }
 
-    /// @dev Observation cardinality the Uni-like adapters grow a pool's ring to (the 60 s TWAP window
-    /// (x 1.25) needs about one sample per block-time slice of it): per-chain table, others from OBSERVATION_TARGET
-    /// (must be set, 1..2000: a bump costs about 22k gas per slot, so a larger target would make a mint run out of gas).
+    /// @dev Observation cardinality the Uni-like adapters grow a pool's ring to: ceil(1.25 x 60 s / block time), with
+    /// the block time floored at 1 s, since a pool writes at most one observation per block timestamp (whole
+    /// seconds). So 75 slots cover the 60 s window on any chain, sub-second ones included. Per-chain table; others
+    /// from OBSERVATION_TARGET (must be set, 1..100: each new slot costs about 22k gas, paid by the first mint or
+    /// warming run, and 100 slots stay far under the 2^24 per-transaction gas cap of EIP-7825).
     function _observationTarget() internal view returns (uint16) {
         uint256 id = block.chainid;
         if (id == 1) return 8;
         if (id == 10 || id == 137 || id == 8453) return 40;
-        if (id == 56) return 100;
-        if (id == 42161) return 300;
+        if (id == 56 || id == 42161) return 75;
         uint256 t = vm.envUint("OBSERVATION_TARGET"); // reverts when unset
-        require(t >= 1 && t <= 2000, "OBSERVATION_TARGET must be 1..2000");
+        require(t >= 1 && t <= 100, "OBSERVATION_TARGET must be 1..100");
         return uint16(t);
     }
 
