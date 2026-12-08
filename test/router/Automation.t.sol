@@ -259,7 +259,9 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         _assertRecorded(tokenId, _spot());
     }
 
-    function test_oneShotRebalance_recordsNothing() public {
+    /// @dev A one-shot rebalance records its mint's reference too: the router links the mint into the chain, so a
+    /// recurring order signed on an ancestor can reach it (R6).
+    function test_oneShotRebalance_recordsReference() public {
         (uint256 r,) = _aliceMints();
         _churn();
         bytes memory data = abi.encode(_adjustParams(r));
@@ -267,9 +269,54 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         o.config.rebalanceConfig.recurring = false;
         (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
         vm.recordLogs();
-        _autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig);
-        (uint256 n,,) = _recorded(vm.getRecordedLogs());
-        assertEq(n, 0, "one-shot: no record");
+        (uint256 r1,) =
+            abi.decode(_autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
+        _assertRecordedSpot(r1);
+    }
+
+    /// @dev R6: an older one-shot rebalance A and a newer recurring rebalance B (tick trigger), both signed on R. A runs
+    /// first and mints R1; B is in R1's lineage and not superseded, so it must run there off R1's recorded reference
+    /// (it used to revert `NoReferencePrice` forever): not while the price sits at the reference, and once it leaves
+    /// the band.
+    function test_olderOneShotThenRecurring_runsOnDescendant() public {
+        (uint256 r,) = _aliceMints();
+        _churn();
+        bytes memory data = abi.encode(_adjustParams(r));
+        OrderV6 memory a = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
+        a.config.rebalanceConfig.recurring = false;
+        (bytes memory orderA, bytes memory sigA) = _signV6(router, aliceKey, a);
+
+        vm.warp(block.timestamp + 1); // B is signed after A
+        int24 cur = _tickOf(_spot());
+        OrderV6 memory b = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
+        Condition memory c = b.config.rebalanceConfig.rebalanceCondition;
+        c._type = OrderV6Enums.CONDITION_TICK;
+        c.tokenRatioCondition.lteToken0RatioX64 = 0;
+        c.tokenRatioCondition.gteToken0RatioX64 = 0;
+        c.sqrtPriceX96 = int160(uint160(TickMath.getSqrtRatioAtTick(cur - 1000)));
+        c.tickOffsetCondition.gteTickOffset = BAND;
+        (bytes memory orderB, bytes memory sigB) = _signV6(router, aliceKey, b);
+
+        data = abi.encode(_adjustParams(r)); // a fresh deadline after the warp; params are not signed
+        (uint256 r1,) =
+            abi.decode(_autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, orderA, sigA), (uint256, uint128));
+        int24 ref1 = _tickOf(_spot());
+
+        // at the reference: the trigger does not hold (not NoReferencePrice)
+        vm.expectRevert(IOrderValidator.ConditionNotMet.selector);
+        _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, abi.encode(_adjustParams(r1)), orderB, sigB);
+
+        _pushUp(PUSH_USDC);
+        assertGt(int256(_tickOf(_spot())), int256(ref1) + int256(uint256(BAND)), "price left the band");
+        AdjustRangeParams memory p = _adjustParams(r1);
+        int24 now_ = _tickOf(_spot());
+        p.mint.tickLower = (now_ / 10) * 10 - 1000;
+        p.mint.tickUpper = p.mint.tickLower + 2000;
+        p.mint.deadline = block.timestamp;
+        (uint256 r2,) = abi.decode(
+            _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, abi.encode(p), orderB, sigB), (uint256, uint128)
+        );
+        assertTrue(r2 != r1, "B ran on A's mint");
     }
 
     /// @dev Pushes the pool up by buying WETH with `usdc`, lets the 60 s TWAP window pass, and writes an observation

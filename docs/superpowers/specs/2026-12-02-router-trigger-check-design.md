@@ -130,11 +130,16 @@ the same event. Alternative not taken: record a TWAP-clamped spot (about 20k gas
 
 ### 6.2 Recording the reference
 
-- **When:** every successful automated `AUTO_ADJUST` of a **recurring** rebalance order (`run.recurring`). An
-  automated `adjustRange` always mints (`CoreModify.adjustRange` sets `mintedTokenId` unconditionally under
-  automation). A one-shot rebalance is not recorded (*my call*, saves ~22k gas): no order can later run on its child
-  with an ancestor's signature, because the one-shot is used and any older rebalance order on the lineage is
-  superseded by it (11-25 supersede by `(seq, signatureTime)`).
+- **When:** every successful automated `AUTO_ADJUST`, recurring **or one-shot** (any run whose flow minted, i.e.
+  `mintedTokenId != 0`). An automated `adjustRange` always mints (`CoreModify.adjustRange` sets `mintedTokenId`
+  unconditionally under automation), and the router links every such mint into the lineage (`_linkMinted` checks
+  the action, not `recurring`).
+  *Revised 2026-12-08 (PR #66 review R6).* This first recorded recurring runs only, on the claim that no order could
+  later run on a one-shot's child with an ancestor's signature. That claim was wrong. Supersede only counts orders
+  that **ran**, so a newer recurring order signed on the same ancestor is not superseded when an older one-shot runs
+  first. It is in the child's lineage, and with no record it reverted `NoReferencePrice` on every run, forever. The
+  user had to re-sign. Recording every automated mint closes that, at the recording cost (Measurements) on one-shot
+  rebalances too.
 - **What:** the pool's spot `sqrtPriceX96` at the end of the flow (after the swaps and the mint), read through the
   adapter's `poolState` for the minted position's pool.
 - **Where:** a new append-only `RouterStorage` field, `mapping(bytes32 => uint160) refSqrtPriceX96`, keyed by
@@ -154,13 +159,18 @@ the same event. Alternative not taken: record a TWAP-clamped spot (about 20k gas
 - Otherwise (signed on an ancestor in the lineage, i.e. a recurring run from the second on): the recorded
   `refSqrtPriceX96[keccak(nfpm, tokenId)]`. Zero → revert `NoReferencePrice()`. That cannot happen: a target that is
   not the order's own tokenId must be a lineage descendant (`_checkLineage`, else `NotInLineage`), lineage links only
-  positions minted by automated `AUTO_ADJUST`, and a descendant reachable by an ancestor's rebalance order was minted
-  by a recurring run, which records (§6.2). The router has no earlier deployments.
+  positions minted by automated `AUTO_ADJUST`, and every automated `AUTO_ADJUST` records its mint, one-shot included
+  (§6.2). The router has no earlier deployments.
+  *Corrected 2026-12-08 (R6).* The earlier text said a descendant reachable by an ancestor's order "was minted by a
+  recurring run". A one-shot automated rebalance also mints a linked descendant: with an older one-shot A and a newer
+  recurring B both signed on P, A running first mints C, and B passes lineage (`(P, 0)` ≤ `(P, 1)`) and supersede
+  (`(0, t_B)` > `(0, t_A)`) on C. Before the §6.2 revision, C had no record and B reverted `NoReferencePrice` on it
+  forever. Now B triggers on movement away from C's recorded post-rebalance spot, as a recurring child does.
 
-**Tie hole (accepted, backend rule in §8 item 6).** Supersede is strict on `(seq, signatureTime)` (11-25). A one-shot
-and a recurring rebalance signed on the same ancestor in the same second therefore both stay live. If the one-shot
-runs first, it mints an unrecorded child (§6.2), and the recurring order then reverts `NoReferencePrice` on it. The
-backend must refuse two rebalance signatures on one lineage in the same second.
+**Tie hole (closed 2026-12-08).** Supersede is strict on `(seq, signatureTime)` (11-25), so a one-shot and a recurring
+rebalance signed on the same ancestor in the same second both stay live. This was one instance of the R6 case above
+(which needs no tie at all: any older one-shot running first). With every automated mint recorded (§6.2), the
+recurring order runs on the one-shot's child off its record, so the old §8 item 6 backend rule is no longer needed.
 
 Why this matches the backend: a recurring child order is created for the minted position with the reference set at
 that point; after §8 that value is exactly the recorded one. An order the user re-signs on a child is signed on the
@@ -222,12 +232,14 @@ version branch today, so items 1–2 add one).
    (whatever "executing" or cooldown marker the executor set is cleared), so a price that leaves the band again
    re-fires normally.
 4. Child-order creation for v6 recurring `AUTO_ADJUST` runs must not depend on reading the price later; if the event
-   is missing (it cannot be, for a successful recurring `AUTO_ADJUST`), fail loudly rather than fall back to
-   `poolManager`. A one-shot run records nothing and creates no recurring child.
+   is missing (it cannot be, for a successful `AUTO_ADJUST`), fail loudly rather than fall back to
+   `poolManager`. A one-shot run also emits `ReferencePriceRecorded` (since 2026-12-08, §6.2) but creates no
+   recurring child: the event alone does not mean the run was recurring.
 5. **Reject orders whose signed `rebalanceCondition.sqrtPriceX96` is zero or negative** (§6.1): on-chain a `price_offset`
    never matches on such a reference, while the Go matcher would evaluate it.
-6. **One rebalance signature per lineage per second.** Refuse a second rebalance signature on a lineage in the same
-   second as an earlier one (§6.3 tie hole).
+6. ~~**One rebalance signature per lineage per second.**~~ No longer required (2026-12-08): the §6.3 tie hole is
+   closed on-chain by recording every automated mint (§6.2). Deactivating a position's older rebalance orders when a
+   new one is saved is still good hygiene.
 7. **Reference rule for v6 rebalance rows.** A v6 rebalance row's reference is the signed one when the signed order's
    `tokenId` equals the row's position, else the recorded one (the `ReferencePriceRecorded` event), as the contract
    does (§6.3).
@@ -275,13 +287,15 @@ Plan: `docs/superpowers/plans/2026-12-02-router-trigger-check.md`; commits from 
 - `AutomationPrice.validate(validator, nfpm, tokenId, staked, action, actionData, order)`: the old router `_validate`
   body moved here (the validator is passed in; no router-own storage is touched), filling `refSqrtPriceX96`. The
   router keeps a one-line private `_validate` wrapper (inlining gave "stack too deep"). `AutomationPrice.check` ends
-  with `_recordReference`: for a recurring rebalance with `mintedTokenId != 0` it reads the minted position's pool
+  with `_recordReference`: for any run with `mintedTokenId != 0` it reads the minted position's pool
   spot (adapter `position` then `poolState`), stores it, and emits `ReferencePriceRecorded(address indexed nfpm,
-  uint256 indexed tokenId, uint160 sqrtPriceX96)` (also declared on the router for the ABI). One-shot rebalances
-  record nothing. The closed position's entry is not cleared (§10 builder's call).
+  uint256 indexed tokenId, uint160 sqrtPriceX96)` (also declared on the router for the ABI). As built on 12-02 it
+  recorded recurring runs only (`check(..., bool recurring)`). Since 2026-12-08 (R6) one-shot rebalances record too,
+  and `check` takes no `recurring` argument. The closed position's entry is not cleared (§10 builder's call).
 - Tests: `test/router/validator/TriggerCheck.t.sol` (parity against `test/router/fixtures/trigger-parity.json`:
   256 tick, 588 price, 144 ratio vectors; fuzz of the 512-bit roots), `OrderValidator.t.sol`, `Automation.t.sol`
-  (record per run, one-shot records nothing, moved-back reverts `ConditionNotMet`), `OrderV6Builder`
+  (record per run, one-shot records too, an older one-shot then a newer recurring order on its child
+  (`test_olderOneShotThenRecurring_runsOnDescendant`), moved-back reverts `ConditionNotMet`), `OrderV6Builder`
   (`_alwaysTriggered` default). The vector generator is `TestWriteRouterParityVectors` in krystal-core-services,
   branch `feat/router-trigger-parity-vectors` (commit `f84c3ed18`, worktree
   `~/workspace/krystal/.claude/worktrees/krystal-core-services-trigger-vectors`, not pushed); it calls the Go
@@ -329,7 +343,8 @@ warm-up, which is more than a small change to the shared harness.
 
 ### Follow-ups
 
-Drop the redundant `position(minted)` read in recording (about 9k per run); a chain-keyed record and clearing stale
+Since 2026-12-08 one-shot automated rebalances pay the recording cost above as well (about 43.6k). Drop the
+redundant `position(minted)` read in recording (about 9k per run); a chain-keyed record and clearing stale
 per-position entries; Go-generated decision vectors beyond the current parity fixture; and the backend items in §8,
 all before v6 recurring rebalances are enabled in production.
 

@@ -32,8 +32,8 @@ library AutomationPrice {
     /// @notice A pool the run needs is still growing its oracle history; the run did nothing.
     event TwapWarming(address indexed account, bytes32 indexed digest, address pool);
 
-    /// @notice The recurring rebalance's reference price for `nfpm`'s position `tokenId` was recorded: the pool's
-    /// spot right after the run that minted it.
+    /// @notice The reference price for `nfpm`'s position `tokenId`, minted by an automated rebalance (recurring or
+    /// one-shot), was recorded: the pool's spot right after the run that minted it.
     event ReferencePriceRecorded(address indexed nfpm, uint256 indexed tokenId, uint160 sqrtPriceX96);
 
     /// @notice Builds the position view through the NFPM's adapter (delegatecall, as flows do) and `staticcall`s the
@@ -97,10 +97,9 @@ library AutomationPrice {
 
     /// @notice The guard's whole-action value check, by STATICCALL, with the tokenId the flow minted, what it earned,
     /// the fees it paid the fee taker and what it paid the account (all read from `RouterStorage`); then deletes the
-    /// lists. A revert bubbles unchanged. Call before the
-    /// router's `_finish` clears `mintedTokenId`. A `recurring` run (as `prepare` reported) that minted a position
-    /// records its reference price.
-    function check(address guard, bytes memory req, bytes calldata order, bytes memory pre, bool recurring)
+    /// lists. A revert bubbles unchanged. Call before the router's `_finish` clears `mintedTokenId`. A run that
+    /// minted a position records its reference price, whether the order was recurring or one-shot.
+    function check(address guard, bytes memory req, bytes calldata order, bytes memory pre)
         external
         returns (uint256 valueIn, uint256 valueOut)
     {
@@ -117,12 +116,15 @@ library AutomationPrice {
         delete s.feeAmounts;
         delete s.paidTokens;
         delete s.paidAmounts;
-        if (recurring && s.mintedTokenId != 0) _recordReference(s, r.nfpm, s.mintedTokenId);
+        if (s.mintedTokenId != 0) _recordReference(s, r.nfpm, s.mintedTokenId);
         (valueIn, valueOut) = abi.decode(ret, (uint256, uint256));
     }
 
-    /// @dev A recurring rebalance that minted `minted` records the pool's spot right after the flow as that position's
-    /// reference: the next run of the chain triggers on movement away from it.
+    /// @dev An automated rebalance that minted `minted` records the pool's spot right after the flow as that
+    /// position's reference: the next run of the chain triggers on movement away from it. Every automated mint
+    /// records, one-shot ones included: the router links every one into the chain, so a recurring order signed on an
+    /// ancestor can reach it (an older one-shot that ran first), and without a record it would revert
+    /// `NoReferencePrice` on every run.
     function _recordReference(RouterStorage.Layout storage s, address nfpm, uint256 minted) private {
         address adapter = s.adapter[nfpm];
         PoolKey memory key = _positionKey(adapter, nfpm, minted);

@@ -51,8 +51,8 @@ library RouterStorage {
         /// `FlowReport.fee`; the price guard credits the fee taker's balance gain only up to these. Deleted after.
         address[] feeTokens;
         uint256[] feeAmounts;
-        /// @dev The pool's sqrtPriceX96 right after the run that minted a position of a recurring rebalance chain,
-        /// by `keccak256(abi.encode(nfpm, mintedTokenId))`. Written only by `AutomationPrice` under
+        /// @dev The pool's sqrtPriceX96 right after the automated rebalance (recurring or one-shot) that minted a
+        /// position, by `keccak256(abi.encode(nfpm, mintedTokenId))`. Written only by `AutomationPrice` under
         /// `executeAutomation`; 0 = no record.
         mapping(bytes32 => uint160) refSqrtPriceX96;
         /// @dev What the flow paid the account under `executeAutomation` (router transfers to it, and farm payouts made
