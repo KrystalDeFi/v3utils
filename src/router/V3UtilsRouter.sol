@@ -307,15 +307,17 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     // ---------------------------------------------------------------- rescue
 
-    function withdrawERC20(IERC20 token, address to) external onlyRole(WITHDRAWER_ROLE) {
+    /// @dev The rescue functions hold the reentrancy guard: called from inside a flow they would sweep its in-flight
+    /// balances, so they only ever see what stays in the router between calls.
+    function withdrawERC20(IERC20 token, address to) external onlyRole(WITHDRAWER_ROLE) nonReentrant {
         token.safeTransfer(to, token.balanceOf(address(this)));
     }
 
-    function withdrawERC721(IERC721 nft, uint256 tokenId, address to) external onlyRole(WITHDRAWER_ROLE) {
+    function withdrawERC721(IERC721 nft, uint256 tokenId, address to) external onlyRole(WITHDRAWER_ROLE) nonReentrant {
         nft.safeTransferFrom(address(this), to, tokenId);
     }
 
-    function withdrawNative(address to) external onlyRole(WITHDRAWER_ROLE) {
+    function withdrawNative(address to) external onlyRole(WITHDRAWER_ROLE) nonReentrant {
         (bool ok,) = to.call{value: address(this).balance}("");
         if (!ok) revert NativeTransferFailed();
     }

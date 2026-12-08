@@ -1167,6 +1167,44 @@ contract RouterTest is Test, OrderV6Builder {
         );
     }
 
+    /// @dev R7: a rescue call made from inside a flow (a withdrawer with code, reached mid-flow) meets the guard, so
+    /// it cannot sweep the flow's in-flight balances.
+    function test_rescue_reentrancy_blocked() public {
+        MockReentrantModule re = new MockReentrantModule();
+        MockERC20 token = new MockERC20();
+        MockERC721 nft = new MockERC721();
+        token.mint(address(router), 100);
+        nft.mint(address(router), 3);
+        vm.deal(address(router), 1 ether);
+        bytes32 withdrawerRole = router.WITHDRAWER_ROLE();
+        vm.startPrank(admin);
+        router.setModule(MockReentrantModule.reenter.selector, address(re));
+        // the router holds WITHDRAWER_ROLE so the inner call passes onlyRole and meets the guard
+        router.grantRole(withdrawerRole, address(router));
+        vm.stopPrank();
+        address to = makeAddr("rescueReentryTo");
+
+        vm.expectRevert("ReentrancyGuard: reentrant call");
+        router.execute(
+            abi.encodeCall(
+                MockReentrantModule.reenter, (abi.encodeCall(V3UtilsRouter.withdrawERC20, (IERC20(address(token)), to)))
+            )
+        );
+        vm.expectRevert("ReentrancyGuard: reentrant call");
+        router.execute(
+            abi.encodeCall(
+                MockReentrantModule.reenter,
+                (abi.encodeCall(V3UtilsRouter.withdrawERC721, (IERC721(address(nft)), 3, to)))
+            )
+        );
+        vm.expectRevert("ReentrancyGuard: reentrant call");
+        router.execute(
+            abi.encodeCall(MockReentrantModule.reenter, (abi.encodeCall(V3UtilsRouter.withdrawNative, (to))))
+        );
+        assertEq(token.balanceOf(to), 0);
+        assertEq(to.balance, 0);
+    }
+
     // ------------------------------------------------------------------ lineage and supersede
 
     uint256 constant R = 10;
