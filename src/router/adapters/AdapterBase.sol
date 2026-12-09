@@ -98,6 +98,8 @@ abstract contract AdapterBase is IAdapter, IRouterErrors {
             );
     }
 
+    function beforeCustody(address, uint256) external payable virtual onlyDelegateCall {}
+
     /// @dev Approves the NFPM for exactly the amounts offered; paired with `_resetApprovals` after the mint.
     function _approvePair(address nfpm, PoolKey calldata key, uint256 amount0, uint256 amount1) internal {
         IERC20(key.token0).forceApprove(nfpm, amount0);

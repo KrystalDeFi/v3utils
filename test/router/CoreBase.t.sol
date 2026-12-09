@@ -18,7 +18,7 @@ import {OrderV6} from "../../src/router/order/OrderV6.sol";
 import {OrderV6Builder} from "./order/OrderV6Builder.sol";
 import {MockOrderValidator} from "./mocks/MockOrderValidator.sol";
 import {MockPriceGuard} from "./mocks/MockPriceGuard.sol";
-import {CoreHarness, MockGauge, MockCustodyFarm} from "./mocks/CoreHarness.sol";
+import {CoreHarness, MockGauge, MockCustodyFarm, MockCustodyAdapter} from "./mocks/CoreHarness.sol";
 import {MockSwapRouter} from "./mocks/MockSwapRouter.sol";
 import {
     MockToken,
@@ -843,12 +843,20 @@ contract CoreBaseTest is Test, OrderV6Builder {
 
     // ------------------------------------------------------------------ custody
 
+    event BeforeCustody(address nfpm, uint256 tokenId, address holder);
+
+    /// A wallet position is taken after the adapter's `beforeCustody`, which still sees it in the wallet.
     function test_take_wallet_and_notHolder() public {
         MockERC721 nfpm = new MockERC721();
         nfpm.mint(alice, 1);
         vm.prank(alice);
         nfpm.setApprovalForAll(address(router), true);
+        address adapter = address(new MockCustodyAdapter());
+        vm.prank(admin);
+        router.setAdapter(address(nfpm), adapter);
 
+        vm.expectEmit(address(router));
+        emit BeforeCustody(address(nfpm), 1, alice);
         vm.prank(alice);
         bytes memory ret = router.execute(abi.encodeCall(CoreHarness.takeAndPutBack, (address(nfpm), 1)));
         (bool staked, address heldBy) = abi.decode(ret, (bool, address));

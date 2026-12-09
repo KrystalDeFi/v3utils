@@ -64,6 +64,8 @@ contract ShortPayAdapter {
         gross1 = gross1_;
     }
 
+    function beforeCustody(address, uint256) external payable {}
+
     function position(address, uint256) external payable returns (Position memory p) {
         p.key = PoolKey({
             token0: address(pool.token0()),

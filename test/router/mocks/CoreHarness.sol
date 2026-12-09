@@ -158,6 +158,15 @@ contract MockGauge {
     }
 }
 
+/// @dev Adapter stand-in (delegatecalled) whose `beforeCustody` reports who holds the NFT when it runs.
+contract MockCustodyAdapter {
+    event BeforeCustody(address nfpm, uint256 tokenId, address holder);
+
+    function beforeCustody(address nfpm, uint256 tokenId) external payable {
+        emit BeforeCustody(nfpm, tokenId, IERC721(nfpm).ownerOf(tokenId));
+    }
+}
+
 /// @dev Farm stand-in over a MockGauge (delegatecalled, so it runs as the router; config in immutables only).
 contract MockCustodyFarm {
     MockGauge public immutable gauge;

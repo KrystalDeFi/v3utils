@@ -29,6 +29,32 @@ interface IIntegralNfpm {
         );
 }
 
+interface IIntegralFarmingNfpm {
+    function farmingCenter() external view returns (address);
+
+    function tokenFarmedIn(uint256 tokenId) external view returns (address);
+}
+
+struct IncentiveKey {
+    address rewardToken;
+    address bonusRewardToken;
+    address pool;
+    uint256 nonce;
+}
+
+interface IFarmingCenter {
+    function deposits(uint256 tokenId) external view returns (bytes32 incentiveId);
+
+    function incentiveKeys(bytes32 incentiveId)
+        external
+        view
+        returns (address rewardToken, address bonusRewardToken, address pool, uint256 nonce);
+
+    function collectRewards(IncentiveKey memory key, uint256 tokenId)
+        external
+        returns (uint256 reward, uint256 bonusReward);
+}
+
 interface IIntegralFactory {
     function poolByPair(address tokenA, address tokenB) external view returns (address);
 
@@ -58,6 +84,22 @@ contract AlgebraIntegralAdapter is AdapterBase {
         p.tickLower = tickLower;
         p.tickUpper = tickUpper;
         p.liquidity = liquidity;
+    }
+
+    /// @dev A liquidity change on a farmed position credits its accrued farming rewards to whoever owns the NFT then
+    /// (Algebra `FarmingCenter._updatePosition`), and only that owner can claim them: during a flow, the router. So
+    /// they are collected first, credited to the account; the router may call `collectRewards` as the account's
+    /// approved operator. An NFPM without a farming center never credits anyone.
+    function beforeCustody(address nfpm, uint256 tokenId) external payable override onlyDelegateCall {
+        (bool ok, bytes memory ret) = nfpm.staticcall(abi.encodeCall(IIntegralFarmingNfpm.farmingCenter, ()));
+        if (!ok || ret.length < 32) return;
+        address center = abi.decode(ret, (address));
+        if (center == address(0) || IIntegralFarmingNfpm(nfpm).tokenFarmedIn(tokenId) != center) return;
+        bytes32 incentiveId = IFarmingCenter(center).deposits(tokenId);
+        if (incentiveId == bytes32(0)) return;
+        IncentiveKey memory key;
+        (key.rewardToken, key.bonusRewardToken, key.pool, key.nonce) = IFarmingCenter(center).incentiveKeys(incentiveId);
+        IFarmingCenter(center).collectRewards(key, tokenId);
     }
 
     function _tokens(address nfpm, uint256 tokenId) internal view override returns (address token0, address token1) {

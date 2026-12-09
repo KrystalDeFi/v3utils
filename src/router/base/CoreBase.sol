@@ -399,10 +399,15 @@ abstract contract CoreBase is IRouterErrors {
     }
 
     /// @dev Brings the position into the router from where `_locate` found it: `transferFrom` out of the wallet (needs
-    /// the owner's NFPM approval to the router) or `farm.unstake` (which may also pay the farm's reward token).
+    /// the owner's NFPM approval to the router), after the adapter's `beforeCustody`, or `farm.unstake` (which may
+    /// also pay the farm's reward token).
     function _bring(address nfpm, uint256 tokenId, address account, address farm) internal {
-        if (farm == address(0)) IERC721(nfpm).transferFrom(account, address(this), tokenId);
-        else _delegate(farm, abi.encodeCall(IFarm.unstake, (nfpm, tokenId, account)));
+        if (farm == address(0)) {
+            _delegate(_adapter(nfpm), abi.encodeCall(IAdapter.beforeCustody, (nfpm, tokenId)));
+            IERC721(nfpm).transferFrom(account, address(this), tokenId);
+        } else {
+            _delegate(farm, abi.encodeCall(IFarm.unstake, (nfpm, tokenId, account)));
+        }
     }
 
     /// @dev `_bring`, and when it unstakes, takes PERFORMANCE_FEE (`feeX64`) on the `reward` the unstake paid the call
