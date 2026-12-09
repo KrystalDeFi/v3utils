@@ -28,8 +28,9 @@ abstract contract OrderAuth is IRouterErrors {
         uint32 seq;
     }
 
-    /// @dev keccak256(abi.encode(account, nfpm, tokenId)) -> link. Written for the positions an automated rebalance
-    /// mints, so the chain a signed order covers is exactly what the router itself produced for that account.
+    /// @dev keccak256(abi.encode(account, nfpm, tokenId)) -> link. Written for the positions a rebalance through the
+    /// router mints (automated, or the account's own `adjustRange`), so the chain a signed order covers is exactly
+    /// what the router itself produced for that account.
     mapping(bytes32 => Link) private _link;
     /// @dev keccak256(abi.encode(account, nfpm, root, orderType)) -> (seq << 64 | signatureTime) of the newest order
     /// that ran: an order older than it, in (seq, signatureTime) order, is superseded.
@@ -103,10 +104,32 @@ abstract contract OrderAuth is IRouterErrors {
         s.mintedTokenId = 0;
         if (action != uint8(AutoAction.AUTO_ADJUST)) return;
         if (root > type(uint224).max) revert TokenIdTooLarge();
+        _writeLink(account, nfpm, tokenId, minted, root, seq);
+    }
+
+    /// @dev After a user's own flow (`execute`, so `account` is the caller): links the position its `adjustRange`
+    /// minted into `account`'s chain of the position it replaced, exactly as an automated rebalance does, so the
+    /// recurring orders keep following the position (lp-auto-txn copies them on the flow's event, as it did for
+    /// V3Utils' manual `ChangeRange`). Clears the mint record and returns what was minted (`minted == 0`: nothing).
+    /// A root too large to link is skipped rather than reverted: bookkeeping never blocks a user's own action.
+    function _linkUserMint(address account) internal returns (address nfpm, uint256 minted) {
+        RouterStorage.Layout storage s = RouterStorage.layout();
+        minted = s.mintedTokenId;
+        if (minted == 0) return (address(0), 0);
+        nfpm = s.mintedFromNfpm;
+        uint256 from = s.mintedFromTokenId;
+        s.mintedTokenId = 0;
+        s.mintedFromNfpm = address(0);
+        s.mintedFromTokenId = 0;
+        (uint256 root, uint32 seq) = _lineage(account, nfpm, from);
+        if (root <= type(uint224).max) _writeLink(account, nfpm, from, minted, root, seq);
+    }
+
+    function _writeLink(address account, address nfpm, uint256 from, uint256 minted, uint256 root, uint32 seq) private {
         seq += 1;
         // forge-lint: disable-next-line(unsafe-typecast)
         _link[_linkKey(account, nfpm, minted)] = Link(uint224(root), seq);
-        emit PositionLinked(account, nfpm, tokenId, minted, root, seq);
+        emit PositionLinked(account, nfpm, from, minted, root, seq);
     }
 
     function _lineage(address account, address nfpm, uint256 tokenId) internal view returns (uint256 root, uint32 seq) {
@@ -162,7 +185,7 @@ abstract contract OrderAuth is IRouterErrors {
     }
 
     /// @notice `tokenId`'s root and distance from it in `account`'s recurring rebalance chain: (tokenId, 0) unless an
-    /// automated `adjustRange` minted it.
+    /// `adjustRange` through the router (automated, or `account`'s own) minted it.
     function lineage(address account, address nfpm, uint256 tokenId) external view returns (uint256, uint32) {
         return _lineage(account, nfpm, tokenId);
     }

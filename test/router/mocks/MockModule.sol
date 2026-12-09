@@ -65,6 +65,8 @@ contract MockModule {
         uint256 earnAmount1;
         address feeToken;
         uint256 feeAmount;
+        address mintFromNfpm;
+        uint256 mintFromId;
     }
 
     function _view() private pure returns (ViewStore storage v) {
@@ -90,6 +92,13 @@ contract MockModule {
     /// @dev The id the flow fallback reports as minted (0: none), as `adjustRange` does.
     function setMint(uint256 newTokenId) external {
         _view().mintNext = newTokenId;
+    }
+
+    /// @dev The position the flow fallback reports a user mint (under `execute`) replaced, as `adjustRange` does.
+    function setMintFrom(address nfpm, uint256 tokenId) external {
+        ViewStore storage v = _view();
+        v.mintFromNfpm = nfpm;
+        v.mintFromId = tokenId;
     }
 
     /// @dev Whether `ensureObservations` reports the TWAP served (default: yes).
@@ -147,6 +156,11 @@ contract MockModule {
         s.expectedNft = keccak256(data);
         s.mintedTokenId = _view().mintNext; // unconditional, so the router's own clearing is what tests observe
         ViewStore storage v = _view();
+        if (s.automationAccount == address(0) && v.mintNext != 0) {
+            // as adjustRange: a user mint also names the position it replaced
+            s.mintedFromNfpm = v.mintFromNfpm;
+            s.mintedFromTokenId = v.mintFromId;
+        }
         FlowReport.earned(v.earnToken0, v.earnAmount0);
         FlowReport.earned(v.earnToken1, v.earnAmount1);
         FlowReport.fee(v.feeToken, v.feeAmount);

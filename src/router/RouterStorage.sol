@@ -41,7 +41,8 @@ library RouterStorage {
         /// @dev `executeAutomation`'s action -> flow selector, keyed by `uint8(AutoAction)`; zero means unmapped.
         mapping(uint8 => bytes4) autoSelector;
         // ---- per-call flow state (appended)
-        /// @dev The tokenId an `adjustRange` flow minted under `executeAutomation`; the router reads it, then clears it.
+        /// @dev The tokenId an `adjustRange` flow minted (under `executeAutomation` or `execute`); the router reads it,
+        /// then clears it.
         uint256 mintedTokenId;
         /// @dev What the flow earned under `executeAutomation` (trading fees collected, farm emissions paid), reported
         /// through `FlowReport`; the router passes both to the price guard, then deletes them.
@@ -60,6 +61,12 @@ library RouterStorage {
         /// only up to these. Deleted after.
         address[] paidTokens;
         uint256[] paidAmounts;
+        // ---- per-call flow state (appended)
+        /// @dev The position a user's own `adjustRange` (under `execute`) replaced: `mintedTokenId` came from
+        /// `(mintedFromNfpm, mintedFromTokenId)`. The router links the minted position into the caller's chain of it,
+        /// then clears all three. Not written under `executeAutomation`, where the router knows the target itself.
+        address mintedFromNfpm;
+        uint256 mintedFromTokenId;
     }
 
     function layout() internal pure returns (Layout storage l) {

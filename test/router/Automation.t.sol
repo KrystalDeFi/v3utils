@@ -371,6 +371,51 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         assertTrue(r2 != r1, "ran after the price left the band");
     }
 
+    /// A manual rebalance (the user's own `adjustRange` through `execute`) does not break the chain, as with V3Utils:
+    /// the recurring order signed on R runs on the position the user minted, off the price recorded right after the
+    /// manual run (not `NotInLineage`, not `NoReferencePrice`), and keeps following what automation mints from it.
+    function test_manualRebalance_keepsRecurringChain() public {
+        (uint256 r,) = _aliceMints();
+        _churn();
+        int24 cur = _tickOf(_spot());
+        OrderV6 memory o = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, abi.encode(_adjustParams(r)));
+        Condition memory c = o.config.rebalanceConfig.rebalanceCondition;
+        c._type = OrderV6Enums.CONDITION_TICK;
+        c.tokenRatioCondition.lteToken0RatioX64 = 0;
+        c.tokenRatioCondition.gteToken0RatioX64 = 0;
+        c.sqrtPriceX96 = int160(uint160(TickMath.getSqrtRatioAtTick(cur - 1000)));
+        c.tickOffsetCondition.gteTickOffset = BAND;
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+
+        vm.recordLogs();
+        vm.prank(alice);
+        (uint256 m,) =
+            abi.decode(router.execute(abi.encodeCall(ICoreModify.adjustRange, (_adjustParams(r)))), (uint256, uint128));
+        _assertRecordedSpot(m);
+        (uint256 root, uint32 seq) = router.lineage(alice, NFPM, m);
+        assertEq(root, r);
+        assertEq(seq, 1);
+        int24 ref = _tickOf(_spot());
+
+        // at the manual run's reference: the trigger does not hold
+        vm.expectRevert(IOrderValidator.ConditionNotMet.selector);
+        _autoWith(alice, NFPM, m, AutoAction.AUTO_ADJUST, abi.encode(_adjustParams(m)), order, sig);
+
+        _pushUp(PUSH_USDC);
+        assertGt(int256(_tickOf(_spot())), int256(ref) + int256(uint256(BAND)), "price left the band");
+        AdjustRangeParams memory p = _adjustParams(m);
+        int24 now_ = _tickOf(_spot());
+        p.mint.tickLower = (now_ / 10) * 10 - 1000;
+        p.mint.tickUpper = p.mint.tickLower + 2000;
+        p.mint.deadline = block.timestamp;
+        (uint256 m2,) =
+            abi.decode(_autoWith(alice, NFPM, m, AutoAction.AUTO_ADJUST, abi.encode(p), order, sig), (uint256, uint128));
+        (root, seq) = router.lineage(alice, NFPM, m2);
+        assertEq(root, r);
+        assertEq(seq, 2);
+        _assertRecordCleared();
+    }
+
     function test_auto_harvest_unstaked_tradingFees() public {
         (uint256 tokenId, uint128 liquidity) = _aliceMints();
         _churn();
@@ -614,6 +659,32 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         data = abi.encode(_adjustParams(r3, POOL_A, TS_A));
         vm.expectRevert(IRouterErrors.OrderSuperseded.selector);
         _autoWith(staker, NFPM, r3, AutoAction.AUTO_ADJUST, data, order, sig);
+    }
+
+    /// A staked position rebalanced by its staker through `execute` joins the staker's chain: the recurring order
+    /// signed on it runs on the new (restaked) position.
+    function test_manualRebalance_staked_keepsRecurringChain() public {
+        uint256 r = _stakedA();
+        bytes memory data = abi.encode(_adjustParams(r, POOL_A, TS_A));
+        (bytes memory order, bytes memory sig) =
+            _signV6(router, stakerKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data));
+        vm.recordLogs();
+        vm.prank(staker);
+        (uint256 m,) =
+            abi.decode(router.execute(abi.encodePacked(ICoreModify.adjustRange.selector, data)), (uint256, uint128));
+        _assertStaked(GAUGE_A, staker, m);
+        _assertRecorded(m, _spotA());
+        (uint256 root, uint32 seq) = router.lineage(staker, NFPM, m);
+        assertEq(root, r);
+        assertEq(seq, 1);
+
+        data = abi.encode(_adjustParams(m, POOL_A, TS_A));
+        (uint256 m2,) =
+            abi.decode(_autoWith(staker, NFPM, m, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
+        _assertStaked(GAUGE_A, staker, m2);
+        (root, seq) = router.lineage(staker, NFPM, m2);
+        assertEq(root, r);
+        assertEq(seq, 2);
     }
 
     function test_auto_exit_staked_toWallet() public {

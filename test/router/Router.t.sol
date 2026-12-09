@@ -81,6 +81,7 @@ contract RouterTest is Test, OrderV6Builder {
         router.setPriceGuard(address(guard));
         router.setModule(MockModule.setView.selector, address(module));
         router.setModule(MockModule.setMint.selector, address(module));
+        router.setModule(MockModule.setMintFrom.selector, address(module));
         router.setModule(MockModule.setReady.selector, address(module));
         router.setModule(MockModule.setEarn.selector, address(module));
         router.setModule(MockModule.setFee.selector, address(module));
@@ -1384,14 +1385,97 @@ contract RouterTest is Test, OrderV6Builder {
         assertEq(seq, 1);
     }
 
-    function test_userAdjustRange_writesNoLineage() public {
-        _readyAuto();
-        router.execute(abi.encodeCall(MockModule.setMint, (R + 1)));
-        router.execute(abi.encodePacked(ICoreModify.adjustRange.selector)); // the stand-in reports a mint
+    /// @dev `account` rebalances `from` into `mint` itself, through `execute`: the stand-in reports the mint and the
+    /// replaced position as `adjustRange` does.
+    function _userAdjust(address account, uint256 from, uint256 mint) internal {
+        _prepUserAdjust(from, mint);
+        vm.prank(account);
+        router.execute(abi.encodePacked(ICoreModify.adjustRange.selector));
+        router.execute(abi.encodeCall(MockModule.setMint, (0)));
+    }
+
+    function _prepUserAdjust(uint256 from, uint256 mint) internal {
+        _setViewFor(from, _view(), 79228162514264337593543950336, 7, 10);
+        router.execute(abi.encodeCall(MockModule.setMint, (mint)));
+        router.execute(abi.encodeCall(MockModule.setMintFrom, (address(nfpm), from)));
+    }
+
+    function _assertMintRecordCleared() internal view {
         assertEq(_slot(12), bytes32(0), "mintedTokenId cleared");
-        (uint256 root, uint32 seq) = _lin(address(this), R + 1);
+        assertEq(_slot(20), bytes32(0), "mintedFromNfpm cleared");
+        assertEq(_slot(21), bytes32(0), "mintedFromTokenId cleared");
+    }
+
+    /// A user's own rebalance of a root joins its chain, as an automated one does.
+    function test_userAdjustRange_linksRoot() public {
+        _readyAuto();
+        _prepUserAdjust(R, R + 1);
+        vm.expectEmit(address(router));
+        emit PositionLinked(alice, address(nfpm), R, R + 1, R, 1);
+        vm.prank(alice);
+        router.execute(abi.encodePacked(ICoreModify.adjustRange.selector));
+        (uint256 root, uint32 seq) = _lin(alice, R + 1);
+        assertEq(root, R);
+        assertEq(seq, 1);
+        _assertMintRecordCleared();
+    }
+
+    /// The chain survives a manual rebalance in the middle: the order signed on the root keeps running on what the
+    /// user minted, and on what automation mints from it.
+    function test_userAdjustRange_keepsRecurringChain() public {
+        _readyAuto();
+        for (uint256 i = R; i <= R + 3; ++i) {
+            nfpm.setOwner(i, alice);
+        }
+        OrderV6 memory o = _rebal(R);
+        _runOn(alice, aliceKey, R, o, AutoAction.AUTO_ADJUST, R + 1);
+        _userAdjust(alice, R + 1, R + 2);
+        (uint256 root, uint32 seq) = _lin(alice, R + 2);
+        assertEq(root, R);
+        assertEq(seq, 2);
+        _runOn(alice, aliceKey, R + 2, o, AutoAction.AUTO_ADJUST, R + 3);
+        (root, seq) = _lin(alice, R + 3);
+        assertEq(root, R);
+        assertEq(seq, 3);
+        // an order re-signed on the manual mint supersedes the root's, as on any descendant
+        vm.warp(block.timestamp + 1);
+        _runOn(alice, aliceKey, R + 3, _rebal(R + 2), AutoAction.AUTO_ADJUST, 0);
+        nextRevert = IRouterErrors.OrderSuperseded.selector;
+        _runOn(alice, aliceKey, R + 3, o, AutoAction.AUTO_ADJUST, 0);
+    }
+
+    /// Links are per account: what bob mints from a tokenId joins bob's chain, never alice's.
+    function test_userAdjustRange_linksOnlyCallersChain() public {
+        _readyAuto();
+        nfpm.setOwner(R + 1, alice);
+        _userAdjust(bob, R, R + 1);
+        (uint256 root, uint32 seq) = _lin(alice, R + 1);
         assertEq(root, R + 1);
         assertEq(seq, 0);
+        nextRevert = IRouterErrors.NotInLineage.selector;
+        _runOn(alice, aliceKey, R + 1, _rebal(R), AutoAction.AUTO_ADJUST, 0);
+    }
+
+    /// Bookkeeping never blocks a user's own action: a root too large to link is skipped (the reference still records).
+    function test_userAdjustRange_rootTooLarge_skipsLink() public {
+        _readyAuto();
+        uint256 big = uint256(type(uint224).max) + 1;
+        vm.recordLogs();
+        _userAdjust(alice, big, R);
+        (uint256 root, uint32 seq) = _lin(alice, R);
+        assertEq(root, R);
+        assertEq(seq, 0);
+        assertEq(_recordedCount(), 1, "reference recorded");
+        _assertMintRecordCleared();
+    }
+
+    /// A user flow that mints nothing links and records nothing.
+    function test_execute_noMint_writesNothing() public {
+        _readyAuto();
+        vm.recordLogs();
+        router.execute(abi.encodePacked(ICoreModify.adjustRange.selector)); // the stand-in reports no mint
+        assertEq(_recordedCount(), 0, "no ReferencePriceRecorded");
+        _assertMintRecordCleared();
     }
 
     /// @dev The recorded reference price of `(nfpm, id)`: RouterStorage slot offset 17 is `refSqrtPriceX96`.
@@ -1408,16 +1492,16 @@ contract RouterTest is Test, OrderV6Builder {
         }
     }
 
-    function test_userAdjustRange_recordsNoReference() public {
+    /// A user's own rebalance records its mint's reference, so the chain's recurring order has one to trigger from.
+    function test_userAdjustRange_recordsReference() public {
         _readyAuto();
-        router.execute(abi.encodeCall(MockModule.setMint, (R + 1)));
         vm.recordLogs();
-        router.execute(abi.encodePacked(ICoreModify.adjustRange.selector)); // user-initiated: not under executeAutomation
-        assertEq(_recordedCount(), 0, "no ReferencePriceRecorded");
-        assertEq(_refRecord(R + 1), 0, "no record written");
+        _userAdjust(alice, R, R + 1);
+        assertEq(_recordedCount(), 1, "one ReferencePriceRecorded");
+        assertEq(_refRecord(R + 1), 79228162514264337593543950336, "record written");
     }
 
-    /// @dev Positive control for the test above: the same mint under an automated recurring rebalance records.
+    /// @dev The same mint under an automated recurring rebalance records too.
     function test_recurringAutoAdjust_recordsReference() public {
         _readyAuto();
         nfpm.setOwner(R, alice);

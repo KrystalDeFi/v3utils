@@ -47,8 +47,10 @@ Two user ideas drive the design:
   *Superseded 2026-12-02: the trigger is now checked at execution, see `2026-12-02-router-trigger-check-design.md`.*
 - Backend and frontend work for v6 (typed data, `version/v6` sig helper, lineage events consumer). Listed in §8 as
   follow-ups; not built here.
-- Lineage for manual (user `execute`) rebalances. As today in lp-auto-txn (only automation `ChangeRange` /
-  `AdjustRange` events carry orders), a manual rebalance mints a position with no lineage; the user signs again.
+- ~~Lineage for manual (user `execute`) rebalances.~~ *Reversed 2026-12-09:* the premise was wrong. V3Utils' manual
+  rebalance emits the same `ChangeRange` event as V3Automation, and lp-auto-txn's `position_mapping_monitor.go` copies
+  the recurring orders on it, so a manual rebalance never broke the chain. The router now links a user's own
+  `adjustRange` too (§6.3) and records its reference (trigger-check spec §6.2).
 
 ## 4. Anti-goals
 
@@ -163,6 +165,16 @@ link[keccak(account, nfpm, tokenId)] = { uint256 root; uint32 seq }   // unset =
   `adjustRange` under automation, read and cleared by the router after the delegatecall; appended to the layout).
   Written for every automated rebalance, recurring or not, because the backend carries compound/harvest/exit orders
   across a one-off rebalance too.
+- **Write, manual (2026-12-09):** a user's own `adjustRange` through `execute` links the same way, under the caller's
+  account (`execute`'s account is always `msg.sender`, who holds `oldId`), so a manual rebalance does not break the
+  recurring orders, as with V3Utils. `adjustRange` reports `mintedTokenId` under `execute` too, plus the replaced
+  position in two appended flow-state fields `mintedFromNfpm` / `mintedFromTokenId` (written only outside automation,
+  where the router knows the target itself). `execute` links, emits `PositionLinked`, clears all three, and records
+  the mint's reference price (`AutomationPrice.recordReference`). A root above 2^224 is skipped instead of reverted:
+  bookkeeping never blocks a user's own action. Cost: about 140k gross execution gas per manual rebalance, about 80k
+  net after the temporary slots' refunds (the link and the reference are two new storage slots).
+  Consequence, accepted: any order of the account signed on an ancestor now reaches the manual mint, one-shot orders
+  included, as with automated links. lp-auto-txn marks one-shot rebalances done on the event, so it does not run them.
 - **Check:** with `L(x) = link[keccak(account, nfpm, x)]` (defaults as above), an order signed on `Q = order.tokenId`
   is valid for position `P = tokenId` iff `root(Q) == root(P) && seq(Q) <= seq(P)`.
 - **No forks:** the validator requires `position.liquidity != 0` for AUTO_ADJUST, so an emptied position cannot be
@@ -317,7 +329,7 @@ check; see its §11): exit 916,444; compound 1,021,791; rebalance up to 1,303,25
 - Link packs `root` as `uint224` and `latest` as a `uint96` (the spec left packing to the builder); `OrderAuth` lives
   in `src/router/base/OrderAuth.sol`.
 - The `mintedTokenId` gate is unobservable in tests (`execute` clears it anyway), and the fork `_assertRecordCleared`
-  does not check slot 12.
+  does not check slot 12. *(2026-12-09: the gate is gone; `adjustRange` reports every mint, see §6.3 "Write, manual".)*
 
 **Known limitations (parked for the final review).**
 - Lineage `(root, seq)` cannot tell an ancestor from a same-depth cousin. If an emptied root position is refilled,

@@ -120,6 +120,13 @@ library AutomationPrice {
         (valueIn, valueOut) = abi.decode(ret, (uint256, uint256));
     }
 
+    /// @notice A user's own rebalance (`execute`) that minted `minted` records its reference as an automated one does:
+    /// the router links the position into the caller's chain, so the chain's recurring order triggers on movement
+    /// away from the price right after it, and would otherwise revert `NoReferencePrice` on every run.
+    function recordReference(address nfpm, uint256 minted) external {
+        _recordReference(RouterStorage.layout(), nfpm, minted);
+    }
+
     /// @dev An automated rebalance that minted `minted` records the pool's spot right after the flow as that
     /// position's reference: the next run of the chain triggers on movement away from it. Every automated mint
     /// records, one-shot ones included: the router links every one into the chain, so a recurring order signed on an

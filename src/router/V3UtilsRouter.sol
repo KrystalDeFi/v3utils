@@ -114,13 +114,15 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     // ---------------------------------------------------------------- entry points
 
     /// @notice User entry point: DELEGATECALLs the module registered for `data`'s selector with `data` and returns its
-    /// raw return data; reverts bubble unchanged.
-    function execute(bytes calldata data) external payable nonReentrant whenNotPaused returns (bytes memory) {
+    /// raw return data; reverts bubble unchanged. A position the flow minted from one of the caller's (their own
+    /// `adjustRange`) joins that position's rebalance chain with a recorded reference price, as after an automated
+    /// rebalance, so a manual rebalance does not break the caller's recurring orders.
+    function execute(bytes calldata data) external payable nonReentrant whenNotPaused returns (bytes memory ret) {
         // truncating to the selector is the point; data shorter than 4 bytes pads with zeros and finds no module
         // forge-lint: disable-next-line(unsafe-typecast)
-        bytes memory ret = _delegate(bytes4(data), data);
-        RouterStorage.layout().mintedTokenId = 0; // only an automated flow reports a mint; never leave one behind
-        return ret;
+        ret = _delegate(bytes4(data), data);
+        (address nfpm, uint256 minted) = _linkUserMint(msg.sender);
+        if (minted != 0) AutomationPrice.recordReference(nfpm, minted);
     }
 
     /// @notice Operator entry point: runs `action` on `account`'s position `tokenId` of `nfpm` under an order `account`

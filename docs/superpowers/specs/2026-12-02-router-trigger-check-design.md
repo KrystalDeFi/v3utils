@@ -140,6 +140,11 @@ the same event. Alternative not taken: record a TWAP-clamped spot (about 20k gas
   first. It is in the child's lineage, and with no record it reverted `NoReferencePrice` on every run, forever. The
   user had to re-sign. Recording every automated mint closes that, at the recording cost (Measurements) on one-shot
   rebalances too.
+  *Revised 2026-12-09:* a user's own `adjustRange` through `execute` records too, because the router now links it
+  into the caller's chain (order-validation spec §6.3, "Write, manual"); without a record the chain's recurring order
+  would revert `NoReferencePrice` on the manual mint. Same spot read, after the user's flow. Unlike an automated run,
+  no spot-vs-TWAP gate precedes it, so a sandwich of the user's own tx can skew the reference; the consequence is the
+  same as §6.1's (an early or late trigger, funds within the signed caps).
 - **What:** the pool's spot `sqrtPriceX96` at the end of the flow (after the swaps and the mint), read through the
   adapter's `poolState` for the minted position's pool.
 - **Where:** a new append-only `RouterStorage` field, `mapping(bytes32 => uint160) refSqrtPriceX96`, keyed by

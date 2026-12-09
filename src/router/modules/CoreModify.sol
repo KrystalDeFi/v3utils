@@ -126,9 +126,15 @@ contract CoreModify is ICoreModify, CoreBase {
         _putBack(t.nfpm, t.tokenId, t.account, false);
         _close(l, t.account);
 
-        // under executeAutomation, tell the router what was minted so it can link the new position to this one
+        // tell the router what was minted so it links the new position into this one's chain: a user's own rebalance
+        // keeps the recurring orders following the position, as an automated one does (under executeAutomation the
+        // router knows the replaced position itself)
         RouterStorage.Layout storage rs = RouterStorage.layout();
-        if (rs.automationAccount != address(0)) rs.mintedTokenId = m.tokenId;
+        rs.mintedTokenId = m.tokenId;
+        if (rs.automationAccount == address(0)) {
+            rs.mintedFromNfpm = t.nfpm;
+            rs.mintedFromTokenId = t.tokenId;
+        }
 
         emit AdjustRange(t.nfpm, t.tokenId, m.tokenId, m.liquidity, m.amount0, m.amount1);
         return (m.tokenId, m.liquidity);
