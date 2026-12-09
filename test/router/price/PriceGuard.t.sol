@@ -12,7 +12,7 @@ import {MockToken, MockEnshrinedNative} from "../mocks/MockERC20.sol";
 import {MockPriceAdapter} from "./MockPriceAdapter.sol";
 
 contract PriceGuardTest is OrderV6Builder {
-    uint64 constant CAP = 922337203685477580; // 5%
+    uint64 constant PCT = 184467440737095516; // 1% (Q64)
     int24 constant TL = -1000;
     int24 constant TU = 1000;
     uint128 constant L0 = 1e18;
@@ -33,7 +33,7 @@ contract PriceGuardTest is OrderV6Builder {
     address[] extraPaid;
 
     function setUp() public {
-        guard = new PriceGuard(200, CAP);
+        guard = new PriceGuard(200);
         adapter = new MockPriceAdapter();
         token0 = new MockToken("T0", 18);
         token1 = new MockToken("T1", 18);
@@ -182,14 +182,12 @@ contract PriceGuardTest is OrderV6Builder {
         return _exit();
     }
 
-    function test_snapshot_slippageAboveCap_reverts() public {
+    // No cap on the signed slippage (revised 2026-12-09): every order type snapshots at a 40% total.
+    function test_snapshot_highSlippage_accepted() public view {
         GuardRequest memory r = _req();
         for (uint8 t; t <= 4; ++t) {
             OrderV6 memory o = _orderOfType(t);
-            _setSlip(o, CAP - 5, 5); // == cap passes
-            guard.snapshot(r, abi.encode(o));
-            _setSlip(o, CAP - 5, 6); // cap + 1
-            vm.expectRevert(IPriceGuard.SlippageTooHigh.selector);
+            _setSlip(o, 30 * PCT, 10 * PCT);
             guard.snapshot(r, abi.encode(o));
         }
     }
@@ -248,7 +246,7 @@ contract PriceGuardTest is OrderV6Builder {
         OrderV6 memory o = _exit();
         bytes memory pre = _snap(r, o);
         OrderV6 memory o2 = _exit();
-        _setSlip(o2, CAP / 2, CAP / 2);
+        _setSlip(o2, 3 * PCT, 3 * PCT);
         vm.expectRevert(IPriceGuard.GuardMismatch.selector);
         _check(r, o2, pre, 0);
     }
@@ -362,6 +360,47 @@ contract PriceGuardTest is OrderV6Builder {
         token1.mint(account, a1);
         (uint256 vin,) = _check(r, o, pre, 0);
         assertEq(vin, _pv(L0));
+    }
+
+    // A high signed slippage is still the bound: 20% + 10% lets a 29% short fill through and stops a 31% one.
+    function test_check_highSlippage_enforced() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        _setSlip(o, 20 * PCT, 10 * PCT);
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
+
+        uint256 snap = vm.snapshotState();
+        bytes memory pre = _snap(r, o);
+        _setPos(ID, 0);
+        token0.mint(account, (a0 * 71) / 100);
+        token1.mint(account, (a1 * 71) / 100);
+        _check(r, o, pre, 0);
+        vm.revertToState(snap);
+
+        pre = _snap(r, o);
+        _setPos(ID, 0);
+        token0.mint(account, (a0 * 69) / 100);
+        token1.mint(account, (a1 * 69) / 100);
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
+        _check(r, o, pre, 0);
+    }
+
+    // A signed total of 100% or more accepts any loss and must not underflow.
+    function test_check_toleranceAtOrAbove100pct_passes() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exit();
+        _setSlip(o, 60 * PCT, 50 * PCT);
+        bytes memory pre = _snap(r, o);
+        _setPos(ID, 0);
+        (uint256 vin, uint256 vout) = _check(r, o, pre, 0);
+        assertEq(vin, _pv(L0));
+        assertEq(vout, 0);
+
+        _setPos(ID, L0);
+        _setSlip(o, type(uint64).max, type(uint64).max);
+        pre = _snap(r, o);
+        _setPos(ID, 0);
+        _check(r, o, pre, 0);
     }
 
     function test_check_exit_minOut1_reverts() public {

@@ -34,7 +34,6 @@ struct FlowReports {
 /// @notice Stateless price guard, called by STATICCALL only: `snapshot` before a flow, `check` after it.
 interface IPriceGuard {
     error PriceDeviation(address pool);
-    error SlippageTooHigh();
     error ValueLoss(uint256 valueIn, uint256 valueOut);
     /// @dev The order or request differs from the one the snapshot saw, or does not match its own position.
     error GuardMismatch();
@@ -43,9 +42,7 @@ interface IPriceGuard {
 
     function maxDeviationTicks() external view returns (int24);
 
-    function maxSlippageX64() external view returns (uint64);
-
-    /// @notice Spot gate, slippage cap and the pre-run state; the result is passed back to `check`.
+    /// @notice Spot gate and the pre-run state; the result is passed back to `check`.
     function snapshot(GuardRequest calldata r, bytes calldata order) external view returns (bytes memory pre);
 
     /// @notice Whole-action value check at the pre-run TWAP prices; returns the values (in position token1). The

@@ -38,7 +38,7 @@ abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
     /// @dev Registers the real validator and price guard, as deployed.
     function _setValidator() internal {
         address validator = address(new OrderValidator(MAX_PLATFORM_FEE_X64));
-        address guard = address(new PriceGuard(200, 922337203685477580)); // 200 ticks, 5%
+        address guard = address(new PriceGuard(200)); // 200 ticks
         vm.startPrank(routerAdmin);
         router.setOrderValidator(validator);
         router.setPriceGuard(guard);

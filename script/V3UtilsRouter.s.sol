@@ -47,9 +47,8 @@ contract V3UtilsRouterScript is Script {
     uint256 internal constant KIND_AERODROME = 2;
     /// @dev Platform fee cap (0.1%) the validator adds to a signed gas-proportion cap; see the order-validation spec.
     uint64 internal constant MAX_PLATFORM_FEE_X64 = 18446744073709551;
-    /// @dev Price guard: 200 ticks (about 2%) spot-vs-TWAP, 5% value slippage (Q64).
+    /// @dev Price guard: 200 ticks (about 2%) spot-vs-TWAP.
     int24 internal constant MAX_DEVIATION_TICKS = 200;
-    uint64 internal constant MAX_SLIPPAGE_X64 = 922337203685477580;
 
     /// @dev Set by `run`, read back by tests.
     Deployment public deployed;
@@ -97,7 +96,7 @@ contract V3UtilsRouterScript is Script {
         _registerModules(d);
         d.orderValidator = new OrderValidator(MAX_PLATFORM_FEE_X64);
         d.router.setOrderValidator(address(d.orderValidator));
-        d.priceGuard = new PriceGuard(MAX_DEVIATION_TICKS, MAX_SLIPPAGE_X64);
+        d.priceGuard = new PriceGuard(MAX_DEVIATION_TICKS);
         d.router.setPriceGuard(address(d.priceGuard));
         _registerAdapters(d, nfpms, kinds, aero);
 

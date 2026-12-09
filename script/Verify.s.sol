@@ -175,7 +175,7 @@ contract VerifyV3UtilsRouterScript is CommonScript {
         } else if (h == keccak256("OrderValidator")) {
             args = abi.encode(uint64(18446744073709551));
         } else if (h == keccak256("PriceGuard")) {
-            args = abi.encode(int24(200), uint64(922337203685477580));
+            args = abi.encode(int24(200));
         } else if (
             h == keccak256("UniV3Adapter") || h == keccak256("AerodromeAdapter") || h == keccak256("RamsesV3Adapter")
         ) {

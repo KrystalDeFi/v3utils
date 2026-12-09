@@ -10,11 +10,10 @@ import {RouterStorage} from "../RouterStorage.sol";
 import {OrderV6, OrderV6Enums} from "../order/OrderV6.sol";
 import {PriceMath} from "./PriceMath.sol";
 
-/// @notice Stateless price guard (spec 2026-11-30 section 6.1 and 6.4). `snapshot` gates spot against the 60 s TWAP
-/// and caps the signed slippage; `check` values the whole action at the pre-run TWAP prices, in position token1.
+/// @notice Stateless price guard (spec 2026-11-30 section 6.1 and 6.4). `snapshot` gates spot against the 60 s TWAP;
+/// `check` values the whole action at the pre-run TWAP prices, in position token1, and allows the signed slippage.
 contract PriceGuard is IPriceGuard {
     int24 public immutable override maxDeviationTicks;
-    uint64 public immutable override maxSlippageX64;
 
     /// @dev Everything `check` needs, so it cannot be steered by a different order or request than `snapshot` saw.
     struct Pre {
@@ -35,9 +34,8 @@ contract PriceGuard is IPriceGuard {
         uint256 tolerance;
     }
 
-    constructor(int24 maxDeviationTicks_, uint64 maxSlippageX64_) {
+    constructor(int24 maxDeviationTicks_) {
         maxDeviationTicks = maxDeviationTicks_;
-        maxSlippageX64 = maxSlippageX64_;
     }
 
     // ------------------------------------------------------------------ snapshot
@@ -54,8 +52,8 @@ contract PriceGuard is IPriceGuard {
         Pre memory p;
         p.reqHash = keccak256(abi.encode(r));
         p.orderHash = keccak256(order);
+        // no cap: the signed slippage is the loss the user accepted (spec 2026-11-30 section 6.4, revised 2026-12-09)
         p.tolerance = _tolerance(o);
-        if (p.tolerance > maxSlippageX64) revert SlippageTooHigh();
 
         Position memory pos = IAdapter(r.adapter).positionView(r.nfpm, r.tokenId);
         p.token0 = pos.key.token0;
@@ -185,7 +183,10 @@ contract PriceGuard is IPriceGuard {
         valueOut += outB;
 
         if (valueIn == 0) return (0, valueOut);
-        if (valueOut << 64 < valueIn * ((1 << 64) - p.tolerance)) revert ValueLoss(valueIn, valueOut);
+        // a signed total of 100% or more accepts any loss
+        if (p.tolerance < 1 << 64 && valueOut << 64 < valueIn * ((1 << 64) - p.tolerance)) {
+            revert ValueLoss(valueIn, valueOut);
+        }
     }
 
     function _earned(address weth, Pre memory p, address[] calldata tokens, uint256[] calldata amounts)

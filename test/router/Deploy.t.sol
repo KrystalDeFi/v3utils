@@ -88,7 +88,6 @@ contract DeployTest is RouterTestBase {
         assertTrue(address(pg) != address(0), "guard deployed");
         assertEq(r.priceGuard(), address(pg), "guard wired");
         assertEq(pg.maxDeviationTicks(), 200);
-        assertEq(pg.maxSlippageX64(), 922337203685477580);
         // Base: 40 observations on every Uni-like adapter
         assertEq(UniV3Adapter(r.adapter(UNI_NFPM)).observationTarget(), 40, "uni target");
         assertEq(AerodromeAdapter(r.adapter(AERO_NFPM)).observationTarget(), 40, "aero target");

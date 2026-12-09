@@ -196,9 +196,11 @@ require valueOut >= valueIn × (1 − tolerance)
   `swapSlippageX64 + liquiditySlippageX64`; range order `swapSlippageX64 + withdrawSlippageX64`; compound
   `poolSlippageX64 + swapSlippageX64`; exit and harvest `swapSlippageX64 + liquiditySlippageX64`. *My call*: the sum,
   because both are losses the user accepted, applied to the whole touched value.
-- **Hard cap:** `maxSlippageX64` (validator immutable, deploy 5%; *my call*). An order whose tolerance exceeds it
-  reverts `SlippageTooHigh`, so a 50% (or default-wrong) signed slippage cannot reopen theft. FE and backend must cap
-  at sign time.
+- **No cap on the signed slippage** (revised 2026-12-09, user). The first build capped the sum at an immutable 5%
+  (`maxSlippageX64`, `SlippageTooHigh`). Removed: the signed slippage is the loss the user accepted, so the guard
+  enforces it as signed. A total of 100% or more accepts any loss (no check, no underflow). Trade-off, accepted:
+  a mistaken or default-wrong high slippage is a budget a hostile operator can take on every run; keeping signed
+  values sane is the frontend's job.
 - **Fast markets:** a swap at the real price, valued at a lagging TWAP, shows as a loss or a gain of the lag. When the
   lag exceeds the tolerance on the swapped share, the run reverts until the market slows; the crash replay (§10)
   bounds how long.
@@ -275,7 +277,7 @@ X% off for 60 s → about X% per run on that position (§3).
 
 No price service and no bump job. What lp-auto-txn and the frontend must do:
 
-- **Sign:** v6 typed data; cap total slippage at `maxSlippageX64`; attach a `PriceRef` for an out-of-pair exit/harvest
+- **Sign:** v6 typed data; the guard does not cap slippage, so keep signed defaults sane; attach a `PriceRef` for an out-of-pair exit/harvest
   token (and for the farm reward when the pair has a one-hop pool for it).
 - **`TwapWarming`:** a successful transaction that did nothing. Retry the same run after `W`; do not mark the order
   executed.
@@ -406,6 +408,6 @@ on Uni, Slipstream and Ramses alike (confirmed on the Ramses HyperEVM fork); onl
   token addresses (not the full `PoolKey`) for a minted position.
 - Verification of the uni, aerodrome and ramses adapters needs `OBSERVATION_TARGET` set to the deployed value.
 
-**Follow-ups for lp-auto-txn / FE (spec 8).** Sign v6 with slippage at or below 5% and `PriceRef`s; treat
+**Follow-ups for lp-auto-txn / FE (spec 8).** Sign v6 with sane slippage defaults (no on-chain cap) and `PriceRef`s; treat
 `TwapWarming` as "not run, retry after 60 s"; retry a value-check revert every block; never fire a recurring rebalance
 before the last run + `min(timeBuffer, 12 h)`; gas estimates include the one-time bump.
