@@ -25,6 +25,7 @@ contract OrderHashV6Test is Test, OrderV6Builder {
     /// @dev Same values as the `message` in fixtures/order-v6.json.
     function _fixtureOrder() internal pure returns (OrderV6 memory o) {
         o.chainId = 1001;
+        o.account = address(uint160(10485761));
         o.nfpmAddress = address(uint160(10485762));
         o.tokenId = 1003;
         o.orderType = 4;

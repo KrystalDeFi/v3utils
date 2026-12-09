@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
+import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {PoolKey, Position} from "../../../src/router/RouterTypes.sol";
 import {RouterStorage} from "../../../src/router/RouterStorage.sol";
 import {FlowReport} from "../../../src/router/base/FlowReport.sol";
@@ -204,6 +205,19 @@ contract MockRevertingFarm {
 
     function isStakedBy(address, uint256, address) external pure returns (bool) {
         revert FarmDown();
+    }
+}
+
+/// @dev Smart account whose ERC-1271 check accepts any signature by its owner, without binding it to this account.
+contract MockOwnerSignedAccount {
+    address private immutable _owner;
+
+    constructor(address owner_) {
+        _owner = owner_;
+    }
+
+    function isValidSignature(bytes32 hash, bytes calldata signature) external view returns (bytes4) {
+        return ECDSA.recover(hash, signature) == _owner ? this.isValidSignature.selector : bytes4(0);
     }
 }
 

@@ -49,8 +49,8 @@ abstract contract OrderAuth is IRouterErrors {
         );
     }
 
-    /// @dev Chain, NFPM, expiry and nonce, then `account`'s signature, not cancelled, one-shot not yet used; then that
-    /// `tokenId` is in the lineage of the order's position and the order is not superseded.
+    /// @dev Chain, account, NFPM, expiry and nonce, then `account`'s signature, not cancelled, one-shot not yet used;
+    /// then that `tokenId` is in the lineage of the order's position and the order is not superseded.
     function _authorize(address account, address nfpm, uint256 tokenId, bytes calldata order, bytes calldata signature)
         internal
         view
@@ -58,6 +58,7 @@ abstract contract OrderAuth is IRouterErrors {
     {
         OrderV6 memory o = abi.decode(order, (OrderV6));
         if (o.chainId != int64(int256(block.chainid))) revert WrongChainId();
+        if (o.account != account) revert WrongAccount();
         if (o.nfpmAddress != nfpm) revert WrongPositionManager();
         if (o.expiration != 0 && block.timestamp > o.expiration) revert OrderExpired();
         if (o.nonce < _minNonce[account]) revert InvalidNonce();

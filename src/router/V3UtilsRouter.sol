@@ -129,9 +129,9 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     /// signed. The flow mapped to `action` (`autoSelector`) gets `actionData` as its params and reads `account` from the
     /// record set here. `action` is a `uint8` (off-chain: `AutoAction`), so new actions or param structs need only a
     /// module and a mapping, never a new router.
-    /// @dev The order binds the chain and `nfpm`, not the tokenId (recurring rebalances mint new ids); flows check
-    /// that their params target the recorded `(nfpm, tokenId)`. An unmapped action, or a mapped selector with no
-    /// module, reverts `UnknownSelector()`.
+    /// @dev The order binds the chain, `account` and `nfpm`, not the tokenId (recurring rebalances mint new ids);
+    /// flows check that their params target the recorded `(nfpm, tokenId)`. An unmapped action, or a mapped selector
+    /// with no module, reverts `UnknownSelector()`.
     function executeAutomation(
         address account,
         address nfpm,

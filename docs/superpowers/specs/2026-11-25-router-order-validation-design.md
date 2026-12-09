@@ -87,6 +87,7 @@ router (a `StructHashV6` library compiled in, replacing `StructHash.Order` there
 ```
 OrderV6 {
   uint64  chainId;
+  address account;        // the signer; every per-account record below is keyed by it
   address nfpm;
   uint256 tokenId;        // position the user signed on
   uint8   orderType;      // OrderType enum
@@ -130,7 +131,7 @@ Signature unchanged: `executeAutomation(account, nfpm, tokenId, action, actionDa
 order (each a distinct custom error):
 
 1. `nfpm` has an adapter; `account` holds `tokenId` (wallet or farm) — unchanged.
-2. Decode `OrderV6`; `chainId`, `nfpm` match; `expiration == 0 || block.timestamp <= expiration`;
+2. Decode `OrderV6`; `chainId`, `account`, `nfpm` match; `expiration == 0 || block.timestamp <= expiration`;
    `nonce >= minNonce[account]`.
 3. Signature valid for `account` (EOA or ERC-1271, `SignatureValidator`); digest not cancelled; if one-shot, digest
    not used.

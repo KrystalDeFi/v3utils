@@ -374,6 +374,10 @@
         "type": "int64"
       },
       {
+        "name": "account",
+        "type": "address"
+      },
+      {
         "name": "nfpmAddress",
         "type": "address"
       },
@@ -416,6 +420,7 @@
   },
   "message": {
     "chainId": 1001,
+    "account": "0x0000000000000000000000000000000000a00001",
     "nfpmAddress": "0x0000000000000000000000000000000000a00002",
     "tokenId": 1003,
     "orderType": 4,
@@ -568,5 +573,5 @@
       }
     ]
   },
-  "_expectedDigest": "0x4703b35d1abb75591326b7f394c31cf5691045a449759538fdc08c74f14e0a9e"
+  "_expectedDigest": "0x9b34132c957d336fecd3232c868a1fe0995e474d979132be14b6df4187886e2d"
 }

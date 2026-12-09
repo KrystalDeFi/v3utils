@@ -513,7 +513,9 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
     function test_auto_badSignature_reverts() public {
         (uint256 tokenId,) = _aliceMints();
         (, uint256 otherKey) = makeAddrAndKey("auOther");
-        (bytes memory order, bytes memory sig) = _signV6(router, otherKey, _order(NFPM, tokenId));
+        OrderV6 memory o = _order(NFPM, tokenId);
+        o.account = alice;
+        (bytes memory order, bytes memory sig) = _signV6(router, otherKey, o);
         vm.expectRevert(IRouterErrors.InvalidSignature.selector);
         _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, abi.encode(_adjustParams(tokenId)), order, sig);
     }

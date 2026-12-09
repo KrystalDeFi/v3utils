@@ -106,12 +106,14 @@ abstract contract OrderV6Builder is Test {
         return c;
     }
 
-    /// @dev ABI-encodes `o` and signs its EIP-712 digest under `router`'s domain.
+    /// @dev ABI-encodes `o` and signs its EIP-712 digest under `router`'s domain. An unset `account` becomes the
+    /// signer's address.
     function _signV6(V3UtilsRouter router, uint256 key, OrderV6 memory o)
         internal
         view
         returns (bytes memory order, bytes memory sig)
     {
+        if (o.account == address(0)) o.account = vm.addr(key);
         order = abi.encode(o);
         bytes32 digest = keccak256(abi.encodePacked("\x19\x01", router.DOMAIN_SEPARATOR(), OrderHashV6.hash(o)));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, digest);

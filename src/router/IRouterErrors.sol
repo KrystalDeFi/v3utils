@@ -27,6 +27,8 @@ interface IRouterErrors {
 
     // ---- orders
     error WrongChainId();
+    /// @dev The order was signed for another account than the one it is run for.
+    error WrongAccount();
     error WrongPositionManager();
     error InvalidSignature();
     error OrderCancelled();

@@ -27,7 +27,8 @@ import {
     MockERC20,
     MockERC721,
     MockNativePayer,
-    MockRevertingFlow
+    MockRevertingFlow,
+    MockOwnerSignedAccount
 } from "./mocks/MockModule.sol";
 
 contract RouterTest is Test, OrderV6Builder {
@@ -129,8 +130,15 @@ contract RouterTest is Test, OrderV6Builder {
     }
 
     /// @dev A recurring rebalance order (reusable); tests that need another kind build it with the builders.
+    /// @dev Alice's order.
     function _order(address nfpm_, uint256 tokenId) internal view returns (bytes memory) {
-        return abi.encode(_rebalanceOrder(nfpm_, tokenId, true));
+        return _orderOf(alice, nfpm_, tokenId);
+    }
+
+    function _orderOf(address account, address nfpm_, uint256 tokenId) internal view returns (bytes memory) {
+        OrderV6 memory o = _rebalanceOrder(nfpm_, tokenId, true);
+        o.account = account;
+        return abi.encode(o);
     }
 
     function _sign(uint256 key, bytes memory order) internal view returns (bytes memory) {
@@ -668,6 +676,14 @@ contract RouterTest is Test, OrderV6Builder {
         vm.expectRevert(IRouterErrors.WrongChainId.selector); // chain is checked before the signature
         _auto(alice, a, bad, bobSig);
         o.chainId = int64(int256(block.chainid));
+        o.account = bob;
+        bad = abi.encode(o);
+        badSig = _sign(aliceKey, bad);
+        vm.expectRevert(IRouterErrors.WrongAccount.selector);
+        _auto(alice, a, bad, badSig);
+        vm.expectRevert(IRouterErrors.WrongAccount.selector); // account is checked before the signature
+        _auto(alice, a, bad, bobSig);
+        o.account = alice;
         o.nfpmAddress = makeAddr("routerOtherNfpm");
         bad = abi.encode(o);
         badSig = _sign(aliceKey, bad);
@@ -727,7 +743,8 @@ contract RouterTest is Test, OrderV6Builder {
         router.setModule(ICoreModify.decreaseAndSwap.selector, address(module));
         router.setFarm(address(nfpm), address(new MockFarm(bob)));
         vm.stopPrank();
-        bytes memory ret = _auto(bob, AutoAction.AUTO_EXIT, aOrder, _sign(bobKey, aOrder));
+        bytes memory bOrder = _orderOf(bob, address(nfpm), TOKEN_ID);
+        bytes memory ret = _auto(bob, AutoAction.AUTO_EXIT, bOrder, _sign(bobKey, bOrder));
         (address account,,) = abi.decode(ret, (address, bytes32, bytes));
         assertEq(account, bob);
         ret = _auto(alice, AutoAction.AUTO_EXIT, aOrder, aSig);
@@ -736,6 +753,24 @@ contract RouterTest is Test, OrderV6Builder {
         address carol = makeAddr("routerCarol");
         vm.expectRevert(IRouterErrors.NotPositionHolder.selector);
         _auto(carol, AutoAction.AUTO_EXIT, aOrder, aSig);
+    }
+
+    /// One signature can be valid for two accounts (here alice and a smart account that accepts her signatures). An
+    /// order alice signed and cancelled does not run again once the NFT moves to the smart account: it names alice.
+    function test_executeAutomation_orderBoundToAccount() public {
+        _readyAuto();
+        address smart = address(new MockOwnerSignedAccount(alice));
+        bytes32 digest = router.hashOrder(aOrder);
+        vm.prank(alice);
+        router.cancelOrder(digest, aSig);
+
+        nfpm.setOwner(TOKEN_ID, smart);
+        vm.expectRevert(IRouterErrors.WrongAccount.selector);
+        _auto(smart, AutoAction.AUTO_ADJUST, aOrder, aSig);
+
+        // an order signed for the smart account runs for it
+        bytes memory sOrder = _orderOf(smart, address(nfpm), TOKEN_ID);
+        _auto(smart, AutoAction.AUTO_ADJUST, sOrder, _sign(aliceKey, sOrder));
     }
 
     /// The wallet check comes first, so a farm whose holder check reverts never blocks the wallet holder.
@@ -1081,16 +1116,17 @@ contract RouterTest is Test, OrderV6Builder {
         _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
 
         // staker: the farm's reward token
-        bytes memory bobSig = _sign(bobKey, aOrder);
+        bytes memory bOrder = _orderOf(bob, address(nfpm), TOKEN_ID);
+        bytes memory bobSig = _sign(bobKey, bOrder);
         pv.reward = farm.rewardToken();
-        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
-        _auto(bob, AutoAction.AUTO_ADJUST, aOrder, bobSig);
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, bOrder, pv);
+        _auto(bob, AutoAction.AUTO_ADJUST, bOrder, bobSig);
         // teeth: a view with no reward no longer matches what the router passes for a staker
         // (a fresh order, since the first one is spent)
         pv.reward = address(0);
-        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, bOrder, pv);
         vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "view"));
-        _auto(bob, AutoAction.AUTO_ADJUST, aOrder, bobSig);
+        _auto(bob, AutoAction.AUTO_ADJUST, bOrder, bobSig);
     }
 
     function test_setOrderValidator_lockedAndCodeChecks() public {
