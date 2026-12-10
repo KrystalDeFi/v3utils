@@ -35,6 +35,9 @@ abstract contract OrderAuth is IRouterErrors {
     /// @dev keccak256(abi.encode(account, nfpm, root, orderType)) -> (seq << 64 | signatureTime) of the newest order
     /// that ran: an order older than it, in (seq, signatureTime) order, is superseded.
     mapping(bytes32 => uint96) private _latest;
+    /// @dev Same key as `_link`: the position was already rebalanced into a linked child. A chain never forks (spec
+    /// 11-25 §6.3), so it links no second one.
+    mapping(bytes32 => bool) private _hasChild;
 
     event OrderValidatorSet(address validator);
     event NoncesInvalidated(address indexed account, uint256 newMinNonce);
@@ -105,6 +108,7 @@ abstract contract OrderAuth is IRouterErrors {
         s.mintedTokenId = 0;
         if (action != uint8(AutoAction.AUTO_ADJUST)) return;
         if (root > type(uint224).max) revert TokenIdTooLarge();
+        if (_hasChild[_linkKey(account, nfpm, tokenId)]) revert AlreadyRebalanced();
         _writeLink(account, nfpm, tokenId, minted, root, seq);
     }
 
@@ -112,7 +116,8 @@ abstract contract OrderAuth is IRouterErrors {
     /// minted into `account`'s chain of the position it replaced, exactly as an automated rebalance does, so the
     /// recurring orders keep following the position (lp-auto-txn copies them on the flow's event, as it did for
     /// V3Utils' manual `ChangeRange`). Clears the mint record and returns what was minted (`minted == 0`: nothing).
-    /// A root too large to link is skipped rather than reverted: bookkeeping never blocks a user's own action.
+    /// A root too large to link, or a position that already has a linked child, is skipped rather than reverted:
+    /// bookkeeping never blocks a user's own action (the minted position starts a chain of its own).
     function _linkUserMint(address account) internal returns (address nfpm, uint256 minted) {
         RouterStorage.Layout storage s = RouterStorage.layout();
         minted = s.mintedTokenId;
@@ -123,11 +128,14 @@ abstract contract OrderAuth is IRouterErrors {
         s.mintedFromNfpm = address(0);
         s.mintedFromTokenId = 0;
         (uint256 root, uint32 seq) = _lineage(account, nfpm, from);
-        if (root <= type(uint224).max) _writeLink(account, nfpm, from, minted, root, seq);
+        if (root <= type(uint224).max && !_hasChild[_linkKey(account, nfpm, from)]) {
+            _writeLink(account, nfpm, from, minted, root, seq);
+        }
     }
 
     function _writeLink(address account, address nfpm, uint256 from, uint256 minted, uint256 root, uint32 seq) private {
         seq += 1;
+        _hasChild[_linkKey(account, nfpm, from)] = true;
         // forge-lint: disable-next-line(unsafe-typecast)
         _link[_linkKey(account, nfpm, minted)] = Link(uint224(root), seq);
         emit PositionLinked(account, nfpm, from, minted, root, seq);

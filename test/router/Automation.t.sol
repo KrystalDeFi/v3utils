@@ -194,6 +194,59 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         (,,,,, lower, upper,,,,,) = INonfungiblePositionManager(NFPM).positions(tokenId);
     }
 
+    /// @dev Refills `tokenId` (an emptied, already rebalanced position) from alice's wallet.
+    function _refill(uint256 tokenId) internal {
+        _dealAndApprove(WETH, alice, 1 ether);
+        _dealAndApprove(USDC, alice, 3000e6);
+        vm.startPrank(alice);
+        IERC20(WETH).approve(NFPM, type(uint256).max);
+        IERC20(USDC).approve(NFPM, type(uint256).max);
+        INonfungiblePositionManager(NFPM).increaseLiquidity(
+            INonfungiblePositionManager.IncreaseLiquidityParams({
+                tokenId: tokenId,
+                amount0Desired: 1 ether,
+                amount1Desired: 3000e6,
+                amount0Min: 0,
+                amount1Min: 0,
+                deadline: block.timestamp
+            })
+        );
+        vm.stopPrank();
+    }
+
+    /// @dev "No forks": a position already rebalanced into a child links no second one. A manual rebalance of the
+    /// refilled parent mints a position of its own chain, so an order signed on the first child cannot run on it.
+    function test_manualRebalance_parentWithChild_notLinked() public {
+        (uint256 r,) = _aliceMints();
+        _churn();
+        (uint256 a1,) = abi.decode(_runAdjust(r), (uint256, uint128));
+        _refill(r);
+        vm.prank(alice);
+        (uint256 b1,) =
+            abi.decode(router.execute(abi.encodeCall(ICoreModify.adjustRange, (_adjustParams(r)))), (uint256, uint128));
+        (uint256 root, uint32 seq) = router.lineage(alice, NFPM, b1);
+        assertEq(root, b1, "own root");
+        assertEq(seq, 0, "not linked");
+        (root, seq) = router.lineage(alice, NFPM, a1);
+        assertEq(root, r, "first child still linked");
+        assertEq(seq, 1);
+    }
+
+    /// @dev An automated rebalance of a parent that already has a child is refused (it would fork the chain).
+    function test_autoAdjust_parentWithChild_reverts() public {
+        (uint256 r,) = _aliceMints();
+        _churn();
+        _runAdjust(r);
+        _refill(r);
+        _churn();
+        vm.expectRevert(IRouterErrors.AlreadyRebalanced.selector);
+        this.runAdjustExt(r);
+    }
+
+    function runAdjustExt(uint256 tokenId) external returns (bytes memory) {
+        return _runAdjust(tokenId);
+    }
+
     function test_auto_adjust_unstaked() public {
         (uint256 tokenId,) = _aliceMints();
         _churn();

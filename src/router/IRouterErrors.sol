@@ -96,6 +96,9 @@ interface IRouterErrors {
     /// @dev The pool's oracle is not trusted for automation pricing: an Integral custom pool whose deployer (which picks
     /// the oracle plugin) is not on the adapter's allowlist. Permanent, unlike `TwapUnavailable` while warming.
     error UntrustedOracle(address pool);
+    /// @dev An automated rebalance of a position that was already rebalanced into a linked child: linking a second
+    /// child would fork the chain.
+    error AlreadyRebalanced();
     /// @dev `executeAutomation` with no `PriceGuard` set.
     error NoPriceGuard();
     /// @dev A recurring rebalance that ran less than its `timeBuffer` (at most 12 h) after the chain's last run.

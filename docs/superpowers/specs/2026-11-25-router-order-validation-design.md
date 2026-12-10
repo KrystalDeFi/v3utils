@@ -179,7 +179,11 @@ link[keccak(account, nfpm, tokenId)] = { uint256 root; uint32 seq }   // unset =
 - **Check:** with `L(x) = link[keccak(account, nfpm, x)]` (defaults as above), an order signed on `Q = order.tokenId`
   is valid for position `P = tokenId` iff `root(Q) == root(P) && seq(Q) <= seq(P)`.
 - **No forks:** the validator requires `position.liquidity != 0` for AUTO_ADJUST, so an emptied position cannot be
-  rebalanced again into a second child with the same `seq`.
+  rebalanced again into a second child with the same `seq`. *Revised 2026-12-10 (PR #66 review, user decision):*
+  that does not hold once the emptied parent is refilled, and a user's own `adjustRange` (linked since 12-09) never
+  passes the validator. So the router records a "has child" bit per position when it links one: an automated
+  rebalance of a position that has a child reverts `AlreadyRebalanced()` (after the flow), and a user's own
+  rebalance of one mints an unlinked position that starts its own chain.
 - Packing (`root` is a tokenId; real ids fit far below 2^224) is builder's call.
 
 *My call, changed from the shape discussed in chat:* chat proposed `anchor[newId] = order.tokenId` (the authorizing
