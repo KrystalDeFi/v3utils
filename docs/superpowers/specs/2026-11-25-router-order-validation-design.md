@@ -220,13 +220,15 @@ already enforces its target).
 | Action (order type) | Checks |
 |---|---|
 | AUTO_ADJUST (REBALANCE) | `position.liquidity != 0`; `compoundFees == config.compoundFees`; `gasFeeX64 <= maxGasProportionX64`; `protocolFeeX64`, `performanceFeeX64 <= maxPlatformFeeX64`; every swap's `tokenOut` is `token0` or `token1`; new range matches the gte **or** the lte action (below). |
-| AUTO_EXIT (AUTO_EXIT) | `decrease.liquidity >= position.liquidity` (the flow clamps, so this means "all"); `withdrawOnly` ⇒ `swaps` empty; else `destToken == tokenOutAddress` and every swap's `tokenOut == tokenOutAddress`; fees as above. |
-| AUTO_EXIT (RANGE_ORDER) | full liquidity as above; `destToken` and every swap's `tokenOut` `== (zeroToOne ? token1 : token0)`; fees as above. |
+| AUTO_EXIT (AUTO_EXIT) | `decrease.liquidity >= position.liquidity` (the flow clamps, so this means "all"); `withdrawOnly` ⇒ `swaps` empty and `destToken` a known token (below); else `destToken == tokenOutAddress` and every swap's `tokenOut == tokenOutAddress`; fees as above. |
+| AUTO_EXIT (RANGE_ORDER) | full liquidity as above (and a position with no liquidity is refused for both exits, `EmptyPosition`: a decrease of 0 is fees-only, which would add GAS_FEE to PERFORMANCE_FEE); `destToken` and every swap's `tokenOut` `== (zeroToOne ? token1 : token0)`; fees as above. |
 | AUTO_COMPOUND | `performanceFeeX64 <= maxGasProportionX64 + maxPlatformFeeX64` (gas is folded in, #9245); every swap's `tokenOut` is `token0` or `token1`. |
-| AUTO_HARVEST | `keepAsPaid` ⇒ `swaps` empty; else `destToken == tokenOutAddress` (zero = native) and every swap's `tokenOut == tokenOutAddress`; performance fee as compound. |
+| AUTO_HARVEST | `keepAsPaid` ⇒ `swaps` empty and `destToken` a known token; else `destToken == tokenOutAddress` (zero = native) and every swap's `tokenOut == tokenOutAddress`; performance fee as compound. |
 
-`decreaseAndSwap` only uses `destToken` to report `amountOut`; what the user ends up holding is decided by the swaps,
-so the swap `tokenOut` checks are the ones that matter.
+What the user ends up holding is decided by the swaps, so the swap `tokenOut` checks are the ones that matter for the
+output. `destToken` names what `amountOut` reports, but the flow also tracks it and calls its `balanceOf` and
+`transfer`, so with no swaps it must still be a known token: a pool token, the farm's reward, `weth` or native (the
+same set as a swap's `tokenIn`).
 
 **New range** (mirrors `lp-auto-txn/service/executor/util.go:17-126`, using the on-chain current tick `t` instead of
 the trigger candle's close, rounding outward to `tickSpacing`, clamped to MIN/MAX tick):

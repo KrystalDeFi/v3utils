@@ -361,6 +361,21 @@ contract OrderValidatorTest is OrderV6Builder {
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T1, true), _pv());
     }
 
+    /// The flow calls `destToken` even with no swaps, so it must be a token the flow already touches.
+    function test_exit_withdrawOnly_unknownDest_reverts() public {
+        _expect(IOrderValidator.WrongDestToken.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, address(0xE71))), _exitOrder(NFPM, ID, T1, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T0)), _exitOrder(NFPM, ID, T1, true), _pv());
+    }
+
+    /// An empty position has only its owed tokens left, which a fees-only decrease would charge GAS_FEE on as well.
+    function test_exit_emptyPosition_reverts() public {
+        PositionView memory pv = _pv();
+        pv.position.liquidity = 0;
+        _expect(IOrderValidator.EmptyPosition.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(0, T1)), _exitOrder(NFPM, ID, T1, false), pv);
+    }
+
     function test_exit_partialDecrease_reverts() public {
         _expect(IOrderValidator.NotFullExit.selector);
         _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ - 1, T1)), _exitOrder(NFPM, ID, T1, false), _pv());
@@ -442,6 +457,13 @@ contract OrderValidatorTest is OrderV6Builder {
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, true), _pvAt(601));
     }
 
+    function test_rangeOrder_emptyPosition_reverts() public {
+        PositionView memory pv = _pvAt(601);
+        pv.position.liquidity = 0;
+        _expect(IOrderValidator.EmptyPosition.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(0, T1)), _rangeOrder(NFPM, ID, true), pv);
+    }
+
     function test_rangeOrder_partialDecrease_reverts() public {
         _expect(IOrderValidator.NotFullExit.selector);
         _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ - 1, T1)), _rangeOrder(NFPM, ID, true), _pvAt(601));
@@ -506,6 +528,14 @@ contract OrderValidatorTest is OrderV6Builder {
 
     function test_harvest_keepAsPaid_passes() public view {
         _run(AutoAction.AUTO_HARVEST, abi.encode(_harvestP(address(0))), _harvestOrder(NFPM, ID, T2, true), _pv());
+    }
+
+    function test_harvest_keepAsPaid_unknownDest_reverts() public {
+        PositionView memory pv = _pv();
+        pv.reward = RW;
+        _expect(IOrderValidator.WrongDestToken.selector);
+        _run(AutoAction.AUTO_HARVEST, abi.encode(_harvestP(address(0xE71))), _harvestOrder(NFPM, ID, T2, true), pv);
+        _run(AutoAction.AUTO_HARVEST, abi.encode(_harvestP(RW)), _harvestOrder(NFPM, ID, T2, true), pv);
     }
 
     function test_harvest_keepAsPaidWithSwaps_reverts() public {

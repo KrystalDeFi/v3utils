@@ -92,6 +92,7 @@ contract OrderValidator is IOrderValidator {
         address out = o.config.autoExitConfig.action.tokenOutAddress;
         if (o.config.autoExitConfig.action.withdrawOnly) {
             if (p.swaps.length != 0) revert SwapsNotAllowed();
+            _knownDest(p.destToken, v);
         } else {
             _requirePriced(out, o, v);
             _toSingleToken(p.swaps, p.destToken, out, o, v);
@@ -127,6 +128,7 @@ contract OrderValidator is IOrderValidator {
         _target(p.nfpm, p.tokenId, o, v);
         if (o.config.autoHarvestConfig.action.keepAsPaid) {
             if (p.swaps.length != 0) revert SwapsNotAllowed();
+            _knownDest(p.destToken, v);
         } else {
             address out = o.config.autoHarvestConfig.action.tokenOutAddress;
             _requirePriced(out, o, v);
@@ -170,7 +172,10 @@ contract OrderValidator is IOrderValidator {
         }
     }
 
+    /// @dev An empty position is refused: a decrease of 0 is fees-only, which charges GAS_FEE on top of
+    /// PERFORMANCE_FEE.
     function _fullExit(DecreaseAndSwapParams memory p, PositionView calldata v) private pure {
+        if (v.position.liquidity == 0) revert EmptyPosition();
         if (p.decrease.liquidity < v.position.liquidity) revert NotFullExit();
     }
 
@@ -209,11 +214,22 @@ contract OrderValidator is IOrderValidator {
         _rewardUnswapped(swaps, o, v);
     }
 
-    /// @dev A swap's `tokenIn` must be a pool token, the farm's reward, `weth` or native. The flow calls `tokenIn`
-    /// (`balanceOf`, `approve`, `transfer`), so any other address would run operator-chosen code mid-flow.
+    /// @dev A swap's `tokenIn` must be a known token. The flow calls `tokenIn` (`balanceOf`, `approve`, `transfer`), so
+    /// any other address would run operator-chosen code mid-flow.
     function _checkIn(address t, PositionView calldata v) private pure {
-        if (t != v.position.key.token0 && t != v.position.key.token1 && t != v.weth && t != address(0) && t != v.reward)
-        revert WrongSwapToken();
+        if (!_known(t, v)) revert WrongSwapToken();
+    }
+
+    /// @dev With no swaps, `destToken` only names what `amountOut` reports, but the flow still tracks it and calls its
+    /// `balanceOf` and `transfer`, so it must be a known token too.
+    function _knownDest(address t, PositionView calldata v) private pure {
+        if (!_known(t, v)) revert WrongDestToken();
+    }
+
+    /// @dev A pool token, the farm's reward, `weth` or native.
+    function _known(address t, PositionView calldata v) private pure returns (bool) {
+        return t == v.position.key.token0 || t == v.position.key.token1 || t == v.weth || t == address(0)
+            || t == v.reward;
     }
 
     /// @dev Price refs must name a pool token as `pairToken` and a non-pool, non-native token as `token`.
