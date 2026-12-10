@@ -299,7 +299,7 @@ All flows follow the pipeline in §6.6. Every flow except mint uses take, act, p
 | `swapAndIncrease` | increase | in place through the farm if `canIncreaseStaked`, otherwise between unstake and restake |
 | `decreaseAndSwap` (partial or full) | decrease, collect, swap to `destToken` | the same; restake if liquidity remains |
 | `adjustRange` | collect, decrease all, swap, mint | the same; restake the new NFT |
-| `compound` | **trading fees** (collect, swap, increase) | **farm rewards** (claim, fee, swap and add; PR #64 compound); plus trading fees if `earnsTradingFees` |
+| `compound` | **trading fees** (collect, swap, increase) | **farm rewards** (claim, fee, swap and add; PR #64 compound); plus trading fees if `earnsTradingFees`. Unstaked and restaked only when there is something to add: a restake restarts the gauge's penalty window (Aero `depositBlock`), so empty runs would keep forfeiting the claims |
 | `harvest` (user and bot) | **trading fees** (collect, `PERFORMANCE_FEE`, swap to `destToken`) | **farm rewards** (claim, `PERFORMANCE_FEE`, optional swap); position stays staked |
 
 - **Harvest is a user entry point too** (2026‑11‑19, user decision: rewards are fee-collectible for Krystal).
