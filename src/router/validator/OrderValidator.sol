@@ -257,12 +257,15 @@ contract OrderValidator is IOrderValidator {
         if (!_priced(token, o, v)) revert MissingPriceRef(token);
     }
 
-    /// @dev A farm reward with no price cannot be valued, so it must stay unswapped.
+    /// @dev A farm reward with no price cannot be valued, so it must stay unswapped. Native counts as `weth`: on an
+    /// ENSHRINED chain they are one balance.
     function _rewardUnswapped(SwapParams[] memory swaps, OrderV6 memory o, PositionView calldata v) private pure {
         address r = v.reward;
         if (r == address(0) || swaps.length == 0 || _priced(r, o, v)) return;
         for (uint256 i; i < swaps.length; ++i) {
-            if (swaps[i].tokenIn == r) revert UnpricedRewardSwap();
+            address tokenIn = swaps[i].tokenIn;
+            if (tokenIn == address(0)) tokenIn = v.weth;
+            if (tokenIn == r) revert UnpricedRewardSwap();
         }
     }
 }

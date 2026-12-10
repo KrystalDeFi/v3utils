@@ -646,6 +646,18 @@ contract OrderValidatorTest is OrderV6Builder {
         _run(AutoAction.AUTO_COMPOUND, abi.encode(p), _compoundOrder(NFPM, ID), pv);
     }
 
+    /// On an ENSHRINED chain native is the `weth` view's balance, so an unpriced reward that is `weth` cannot be
+    /// swapped as native either.
+    function test_compound_swapsUnpricedWethRewardAsNative_reverts() public {
+        PositionView memory pv = _pv();
+        pv.reward = WETH;
+        CompoundParams memory p = _compoundP();
+        p.swaps = _swap(T0);
+        p.swaps[0].tokenIn = address(0);
+        _expect(IOrderValidator.UnpricedRewardSwap.selector);
+        _run(AutoAction.AUTO_COMPOUND, abi.encode(p), _compoundOrder(NFPM, ID), pv);
+    }
+
     function test_compound_rewardWithRef_swapPasses() public view {
         PositionView memory pv = _pv();
         pv.reward = RW;
