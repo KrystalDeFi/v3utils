@@ -28,6 +28,7 @@ import {
 import {MockSwapRouter} from "../mocks/MockSwapRouter.sol";
 import {PoolSwapper} from "../adapters/AdapterConformance.sol";
 import {UniV3FlowBase} from "../flows/UniV3FlowBase.sol";
+import {RebalanceMath} from "../flows/RebalanceMath.sol";
 import {AeroFarmBase} from "../farms/AeroFarmBase.sol";
 import {AutomationOrders} from "../Automation.t.sol";
 
@@ -288,14 +289,13 @@ contract PriceEnforcementTest is UniV3FlowBase, RunLogs {
     /// @dev An adjustRange whose USDC -> WETH swap step is also a sandwich: it executes at the price `push` ticks above
     /// the pool's, and leaves the pool there (a real swap), before `adjustRange` mints. The push happens AFTER the
     /// spot gate ran, so the gate cannot see it; only the whole-action value check can. `push == 0`: an honest swap.
-    function _midFlowSandwich(uint256 tokenId, int24 push)
+    function _midFlowSandwich(uint256 tokenId, int24 push, uint256 usdcIn)
         internal
         returns (bytes memory data, bytes memory order, bytes memory sig)
     {
         (int24 spot, int24 twap) = IAdapter(adapter).poolTicks(POOL);
         deal(WETH, address(swapper), 1_000_000 ether);
         deal(USDC, address(swapper), 1_000_000_000e6);
-        uint256 usdcIn = 2_000e6;
         AdjustRangeParams memory p = _adjustParams(tokenId);
         p.swaps = new SwapParams[](1);
         p.swaps[0] = SwapParams({tokenIn: USDC, amountIn: usdcIn, tokenOut: WETH, amountOutMin: 0, swapData: ""});
@@ -320,21 +320,33 @@ contract PriceEnforcementTest is UniV3FlowBase, RunLogs {
     /// @dev A mid-flow push of 6% is caught by the value check (the swap fills 6% short of the TWAP).
     function test_rebalance_midFlowSandwich_reverts() public {
         (uint256 tokenId,) = _aliceMints();
-        (bytes memory data, bytes memory order, bytes memory sig) = _midFlowSandwich(tokenId, 600);
+        (bytes memory data, bytes memory order, bytes memory sig) = _midFlowSandwich(tokenId, 600, 2_000e6);
         vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
         _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
         assertGt(_liquidityOf(tokenId), 0, "position untouched");
     }
 
-    /// @dev The honest control passes; and a ~150 tick (1.5%) mid-flow push on a 2000 USDC leg is worth less than the
-    /// signed 1% of the position, so it is within the order's tolerance by design (the bound the guard enforces).
-    function test_rebalance_midFlowSandwich_controlAndSmallPush_pass() public {
+    /// @dev The USDC leg that re-deposits the whole principal (about 68 USDC at the pin).
+    function _honestLeg(uint256 tokenId) internal view returns (uint256 usdcIn) {
+        bool wethIn;
+        (wethIn, usdcIn) = _balancing(tokenId, -199000, -197000);
+        assertFalse(wethIn, "fixture: the honest swap is USDC in");
+    }
+
+    /// @dev The honest control: the balancing swap at the TWAP, no push.
+    function test_rebalance_midFlowSandwich_control_passes() public {
         (uint256 tokenId,) = _aliceMints();
-        uint256 snap = vm.snapshotState();
-        (bytes memory data, bytes memory order, bytes memory sig) = _midFlowSandwich(tokenId, 0);
+        (bytes memory data, bytes memory order, bytes memory sig) = _midFlowSandwich(tokenId, 0, _honestLeg(tokenId));
         _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
-        vm.revertToState(snap);
-        (data, order, sig) = _midFlowSandwich(tokenId, 150);
+    }
+
+    /// @dev A ~150 tick (1.5%) mid-flow push on the honest leg loses less value than the signed 1%, but the mint at the
+    /// pushed price takes a different mix, so more than the signed slippage of the principal is left in the wallet:
+    /// the re-deposit bound refuses it.
+    function test_rebalance_midFlowSandwich_smallPush_shortRedeposit() public {
+        (uint256 tokenId,) = _aliceMints();
+        (bytes memory data, bytes memory order, bytes memory sig) = _midFlowSandwich(tokenId, 150, _honestLeg(tokenId));
+        vm.expectPartialRevert(IPriceGuard.ShortRedeposit.selector);
         _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
     }
 
@@ -347,8 +359,8 @@ contract PriceEnforcementTest is UniV3FlowBase, RunLogs {
         uint256 tokenId = _positionOn(888);
         uint128 liquidity = _liquidityOf(tokenId);
         bytes memory data = abi.encode(_exitParams(tokenId, new SwapParams[](0)));
-        (bytes memory order, bytes memory sig) =
-            _signV6(router, aliceKey, _orderFor(AutoAction.AUTO_EXIT, NFPM, tokenId, data));
+        // withdraw-only: the exit pays both tokens as they come
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, _exitOrder(NFPM, tokenId, WETH, true));
         bytes32 digest = router.hashOrder(order);
 
         vm.expectEmit(true, true, false, true, address(router));
@@ -382,24 +394,43 @@ contract PriceEnforcementTest is UniV3FlowBase, RunLogs {
 
     // ------------------------------------------------------------------ spacing
 
+    /// @dev `_adjustParams` plus a spot fill on the mock router that re-deposits the whole principal.
+    function _balancedAdjust(uint256 tokenId) internal view returns (AdjustRangeParams memory p) {
+        p = _adjustParams(tokenId);
+        (bool wethIn, uint256 amountIn) = _balancing(tokenId, p.mint.tickLower, p.mint.tickUpper);
+        if (amountIn == 0) return p;
+        (uint160 sqrtP,,) = _principalOf(tokenId);
+        (address tIn, address tOut, uint256 out) = wethIn
+            ? (WETH, USDC, RebalanceMath.quote0(sqrtP, amountIn))
+            : (USDC, WETH, RebalanceMath.quote1(sqrtP, amountIn));
+        p.swaps = new SwapParams[](1);
+        p.swaps[0] = SwapParams({
+            tokenIn: tIn,
+            amountIn: amountIn,
+            tokenOut: tOut,
+            amountOutMin: 0,
+            swapData: abi.encodeCall(MockSwapRouter.swapExact, (tIn, amountIn, tOut, out))
+        });
+    }
+
     /// @dev A recurring rebalance with timeBuffer 600: the next run, on the new position, waits the buffer out.
     function test_recurringRebalance_spacedByTimeBuffer() public {
         (uint256 r,) = _aliceMints();
-        bytes memory data = abi.encode(_adjustParams(r));
+        bytes memory data = abi.encode(_balancedAdjust(r));
         OrderV6 memory o = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
         o.config.rebalanceConfig.rebalanceCondition.timeBuffer = 600;
         (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
 
         (uint256 r1,) =
             abi.decode(_autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
-        data = abi.encode(_adjustParams(r1));
+        data = abi.encode(_balancedAdjust(r1));
         vm.expectRevert(IRouterErrors.TooSoon.selector);
         _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig);
         vm.warp(block.timestamp + 599);
         vm.expectRevert(IRouterErrors.TooSoon.selector);
         _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig);
         vm.warp(block.timestamp + 1);
-        data = abi.encode(_adjustParams(r1)); // fresh deadline
+        data = abi.encode(_balancedAdjust(r1)); // fresh deadline
         (uint256 r2,) =
             abi.decode(_autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
         assertTrue(r2 != r1, "ran after the buffer");

@@ -39,6 +39,12 @@ interface IPriceGuard {
     error GuardMismatch();
     /// @dev A price ref that does not pair its token with the position's token0 or token1.
     error InvalidPriceRef();
+    /// @dev An exit, range order or harvest to one token paid the account more value in its other tokens than the
+    /// signed slippage allows: the swaps did not convert what they had to.
+    error NotConverted(uint256 valueIn, uint256 unconverted);
+    /// @dev A rebalance put less value into the new position than the signed slippage allows: the rest went to the
+    /// wallet instead of being re-deposited.
+    error ShortRedeposit(uint256 base, uint256 redeposited);
 
     function maxDeviationTicks() external view returns (int24);
 

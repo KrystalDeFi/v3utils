@@ -62,8 +62,10 @@ contract PriceGuardTest is OrderV6Builder {
         r.refPools = new address[](0);
     }
 
+    /// @dev Withdraw-only: the tests that use it value what the account is paid in any token. Conversion to a signed
+    /// output token is tested on its own (`test_check_exitToToken_*`).
     function _exit() internal view returns (OrderV6 memory) {
-        return _exitOrder(nfpm, ID, address(token1), false);
+        return _exitOrder(nfpm, ID, address(token1), true);
     }
 
     function _snap(GuardRequest memory r, OrderV6 memory o) internal view returns (bytes memory) {
@@ -131,6 +133,125 @@ contract PriceGuardTest is OrderV6Builder {
         t = new address[](2);
         v = new uint256[](2);
         (t[0], v[0], t[1], v[1]) = (a, x, b, y);
+    }
+
+    // ------------------------------------------------------------ conversion and re-deposit
+
+    /// An exit signed to token1 that pays token0 raw is refused, though no value is lost.
+    function test_check_exitToToken_unconverted_reverts() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exitOrder(nfpm, ID, address(token1), false);
+        bytes memory pre = _snap(r, o);
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
+        _setPos(ID, 0);
+        token0.mint(account, a0);
+        token1.mint(account, a1);
+        vm.expectRevert(abi.encodeWithSelector(IPriceGuard.NotConverted.selector, _pv(L0), a0));
+        _check(r, o, pre, 0);
+    }
+
+    /// The other token is allowed up to the signed slippage (1% here) of the value in.
+    function test_check_exitToToken_dustWithinSlippage_passes() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exitOrder(nfpm, ID, address(token1), false);
+        bytes memory pre = _snap(r, o);
+        uint256 pv = _pv(L0);
+        _setPos(ID, 0);
+        token1.mint(account, (pv * 995) / 1000);
+        token0.mint(account, (pv * 4) / 1000);
+        _check(r, o, pre, 0);
+        token0.mint(account, (pv * 7) / 1000);
+        vm.expectPartialRevert(IPriceGuard.NotConverted.selector);
+        _check(r, o, pre, 0);
+    }
+
+    /// Native and weth are one output token.
+    function test_check_exitToNative_wethCountsAsConverted() public {
+        weth = address(token0);
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _exitOrder(nfpm, ID, address(0), false);
+        bytes memory pre = _snap(r, o);
+        uint256 pv = _pv(L0);
+        _setPos(ID, 0);
+        token0.mint(account, pv / 2);
+        vm.deal(account, pv / 2);
+        _check(r, o, pre, 0);
+    }
+
+    /// A range order closing zero-to-one wants token1.
+    function test_check_rangeOrder_unconverted_reverts() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _rangeOrder(nfpm, ID, true);
+        bytes memory pre = _snap(r, o);
+        _setPos(ID, 0);
+        token0.mint(account, _pv(L0));
+        vm.expectPartialRevert(IPriceGuard.NotConverted.selector);
+        _check(r, o, pre, 0);
+    }
+
+    /// When the fee taker is the account its fees, in any token, are paid to it: the conversion check is skipped.
+    function test_check_feeTakerIsAccount_conversionSkipped() public {
+        GuardRequest memory r = _req();
+        r.feeTaker = account;
+        OrderV6 memory o = _exitOrder(nfpm, ID, address(token1), false);
+        bytes memory pre = _snap(r, o);
+        _setPos(ID, 0);
+        token0.mint(account, _pv(L0));
+        _check(r, o, pre, 0);
+    }
+
+    /// A rebalance that mints dust and pays the principal to the wallet is refused, though no value is lost.
+    function test_check_rebalance_dustMint_reverts() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _rebalanceOrder(nfpm, ID, false);
+        bytes memory pre = _snap(r, o);
+        (uint256 a0, uint256 a1) = PriceMath.amountsAt(0, TL, TU, L0);
+        _setPos(ID, 0);
+        _setPos(MINTED, L0 / 1000);
+        token0.mint(account, a0);
+        token1.mint(account, a1);
+        vm.expectPartialRevert(IPriceGuard.ShortRedeposit.selector);
+        _check(r, o, pre, MINTED);
+        _setPos(MINTED, (L0 * 995) / 1000); // the rest inside the signed slippage
+        _check(r, o, pre, MINTED);
+    }
+
+    /// Fees charged on the principal are not expected in the new position.
+    function test_check_rebalance_chargedFees_lowerTheBase() public {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _rebalanceOrder(nfpm, ID, false);
+        bytes memory pre = _snap(r, o);
+        uint256 fee = (_pv(L0) * 5) / 100;
+        _setPos(ID, 0);
+        _setPos(MINTED, (L0 * 95) / 100);
+        token1.mint(feeTaker, fee);
+        (address[] memory ft, uint256[] memory fa) = _fees(address(token1), fee, address(token0), 0);
+        _checkFees(r, o, pre, MINTED, ft, fa);
+    }
+
+    /// Without `compoundFees` the collected pool fees go to the wallet and are not expected in the new position; with
+    /// it they are.
+    function test_check_rebalance_compoundFees_decidesTheBase() public {
+        _rebalanceEarning(false);
+        _setPos(ID, L0);
+        _rebalanceEarning(true);
+    }
+
+    /// @dev A rebalance minting 99.5% of the principal after the position earned 10% of it in fees, paid to the
+    /// account; reverts `ShortRedeposit` when the order compounds the fees.
+    function _rebalanceEarning(bool compound) internal {
+        GuardRequest memory r = _req();
+        OrderV6 memory o = _rebalanceOrder(nfpm, ID, false);
+        o.config.rebalanceConfig.compoundFees = compound;
+        bytes memory pre = _snap(r, o);
+        uint256 earned = _pv(L0) / 10;
+        _setPos(ID, 0);
+        _setPos(MINTED, (L0 * 995) / 1000);
+        token1.mint(account, earned);
+        (address[] memory et, uint256[] memory ea) = _fees(address(token1), earned, address(token0), 0);
+        (address[] memory pt, uint256[] memory pa) = _paidUncapped();
+        if (compound) vm.expectPartialRevert(IPriceGuard.ShortRedeposit.selector);
+        guard.check(r, abi.encode(o), pre, MINTED, _rep(et, ea, new address[](0), new uint256[](0), pt, pa));
     }
 
     function _pv(uint128 liq) internal pure returns (uint256) {

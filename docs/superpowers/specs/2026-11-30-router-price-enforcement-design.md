@@ -208,6 +208,21 @@ require valueOut >= valueIn × (1 − tolerance)
   lag exceeds the tolerance on the swapped share, the run reverts until the market slows; the crash replay (§10)
   bounds how long.
 - Per-swap `amountOutMin` and `minLiquidity` stay as they are (operator-chosen, no longer load-bearing).
+- *Added 2026-12-10 (PR #66 review, user decision): the action's shape.* The value check alone passes a run that
+  loses nothing but does not do what was signed. Two checks follow it, with the same tolerance:
+  - **Conversion** (exit not `withdrawOnly`, range order, harvest not `keepAsPaid`): what the account was paid in
+    value-set tokens other than the signed output token (`tokenOutAddress`; a range order's token1 when
+    `zeroToOne`, else token0; native and `weth` are one token), counted as in the wallet deltas, may be at most the
+    tolerance share of `valueIn`, else `NotConverted(valueIn, unconverted)`. A validator rule cannot do this: a swap
+    step with empty `swapData` is a no-op that satisfies any "every other token is swapped" rule. Skipped when the
+    fee taker is the account, whose fees in any token are then paid to it.
+  - **Re-deposit** (rebalance): the minted position's PV must be at least `base × (1 − tolerance)`, else
+    `ShortRedeposit(base, redeposited)`. `base` is the removed liquidity's PV, plus the collected pool fees when
+    `compoundFees`, less the fees reported to the fee taker; farm rewards go to the wallet and are not in it. This
+    restores what v5's `liquiditySlippage` bounded: without it an operator could mint dust and send the principal to
+    the wallet, and the chain would follow the dust. The tolerance includes the swap slippage because a swap's loss
+    also lowers what can be minted. A mid-flow push that shifts the mint's mix (§6.4 sandwich tests) is now refused
+    by this bound even when its value loss is inside the tolerance.
 
 ### 6.5 Order v6 changes (on top of the 11-25 plan, Task 1)
 

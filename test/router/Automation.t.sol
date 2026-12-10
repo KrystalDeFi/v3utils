@@ -7,6 +7,7 @@ import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "v3-periphery/interfaces/INonfungiblePositionManager.sol";
 import {TickMath} from "v3-core/libraries/TickMath.sol";
 import {IUniswapV3Pool} from "v3-core/interfaces/IUniswapV3Pool.sol";
+import {RebalanceMath} from "./flows/RebalanceMath.sol";
 import {OrderV6, OrderV6Enums, Condition} from "../../src/router/order/OrderV6.sol";
 import {OrderValidator} from "../../src/router/validator/OrderValidator.sol";
 import {PriceGuard} from "../../src/router/price/PriceGuard.sol";
@@ -30,6 +31,7 @@ import {
 import {RouterTestBase} from "./RouterTestBase.sol";
 import {UniV3FlowBase} from "./flows/UniV3FlowBase.sol";
 import {AeroFarmBase, ITestGauge, ITestPool} from "./farms/AeroFarmBase.sol";
+import {MockSwapRouter} from "./mocks/MockSwapRouter.sol";
 
 /// @dev Order building, signing and the operator call, shared by the Arbitrum and Base suites.
 abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
@@ -176,22 +178,50 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         p.performanceFeeX64 = PERF_FEE_X64;
     }
 
-    function _harvestParams(uint256 tokenId) internal view returns (HarvestParams memory) {
+    /// @dev `_adjustParams` plus the swap that re-deposits the whole principal, as the backend builds a rebalance (the
+    /// guard refuses one that leaves more than the signed slippage in the wallet). It reads the pool: build it before
+    /// a `vm.prank` / `vm.expectRevert`.
+    function _balancedAdjust(uint256 tokenId) internal view returns (AdjustRangeParams memory) {
+        return _balancedAdjust(tokenId, -199000, -197000);
+    }
+
+    function _balancedAdjust(uint256 tokenId, int24 lo, int24 hi) internal view returns (AdjustRangeParams memory p) {
+        p = _adjustParams(tokenId);
+        p.mint.tickLower = lo;
+        p.mint.tickUpper = hi;
+        (bool wethIn, uint256 amountIn) = _balancing(tokenId, p.mint.tickLower, p.mint.tickUpper);
+        if (amountIn != 0) {
+            p.swaps = _swaps1(wethIn ? _step(WETH, USDC, amountIn, amountIn) : _step(USDC, WETH, amountIn, amountIn));
+        }
+    }
+
+    /// @dev Converts all the WETH fees `tokenId` owes, net of the performance fee, to USDC.
+    function _harvestParams(uint256 tokenId) internal returns (HarvestParams memory) {
+        (uint256 weth,) = _owed(tokenId);
         return HarvestParams({
             nfpm: NFPM,
             tokenId: tokenId,
-            swaps: _swaps1(_step(WETH, USDC, 0, 1)),
+            swaps: _swaps1(_step(WETH, USDC, 0, weth - _fee(weth, PERF_FEE_X64) - 1)),
             destToken: USDC,
             performanceFeeX64: PERF_FEE_X64
         });
     }
 
     function _runAdjust(uint256 tokenId) internal returns (bytes memory) {
-        return _auto(aliceKey, alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, abi.encode(_adjustParams(tokenId)));
+        return _auto(aliceKey, alice, NFPM, tokenId, AutoAction.AUTO_ADJUST, abi.encode(_balancedAdjust(tokenId)));
     }
 
     function _ticksOf(uint256 tokenId) internal view returns (int24 lower, int24 upper) {
         (,,,,, lower, upper,,,,,) = INonfungiblePositionManager(NFPM).positions(tokenId);
+    }
+
+    /// @dev The fees `tokenId` owes alice (a collect, rolled back).
+    function _owed(uint256 tokenId) internal returns (uint256 weth, uint256 usdc) {
+        uint256 snap = vm.snapshotState();
+        vm.prank(alice);
+        (weth, usdc) = INonfungiblePositionManager(NFPM)
+            .collect(INonfungiblePositionManager.CollectParams(tokenId, alice, type(uint128).max, type(uint128).max));
+        vm.revertToState(snap);
     }
 
     /// @dev Refills `tokenId` (an emptied, already rebalanced position) from alice's wallet.
@@ -201,8 +231,9 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         vm.startPrank(alice);
         IERC20(WETH).approve(NFPM, type(uint256).max);
         IERC20(USDC).approve(NFPM, type(uint256).max);
-        INonfungiblePositionManager(NFPM).increaseLiquidity(
-            INonfungiblePositionManager.IncreaseLiquidityParams({
+        INonfungiblePositionManager(NFPM)
+            .increaseLiquidity(
+                INonfungiblePositionManager.IncreaseLiquidityParams({
                 tokenId: tokenId,
                 amount0Desired: 1 ether,
                 amount1Desired: 3000e6,
@@ -210,7 +241,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
                 amount1Min: 0,
                 deadline: block.timestamp
             })
-        );
+            );
         vm.stopPrank();
     }
 
@@ -269,7 +300,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
     function test_recurringRebalanceChain_endToEnd() public {
         (uint256 r,) = _aliceMints();
         _churn();
-        bytes memory data = abi.encode(_adjustParams(r));
+        bytes memory data = abi.encode(_balancedAdjust(r));
         (bytes memory order, bytes memory sig) =
             _signV6(router, aliceKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data));
 
@@ -280,7 +311,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         (uint256 root, uint32 seq) = router.lineage(alice, NFPM, r1);
         assertEq(root, r);
         assertEq(seq, 1);
-        data = abi.encode(_adjustParams(r1));
+        data = abi.encode(_balancedAdjust(r1));
         vm.recordLogs();
         (uint256 r2,) =
             abi.decode(_autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
@@ -292,7 +323,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
 
         // re-sign on R2 (one second later) and run it: R3
         vm.warp(block.timestamp + 1);
-        data = abi.encode(_adjustParams(r2));
+        data = abi.encode(_balancedAdjust(r2));
         (bytes memory order2, bytes memory sig2) =
             _signV6(router, aliceKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r2, data));
         (uint256 r3,) =
@@ -301,7 +332,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         assertEq(root, r);
         assertEq(seq, 3);
 
-        data = abi.encode(_adjustParams(r3));
+        data = abi.encode(_balancedAdjust(r3));
         vm.expectRevert(IRouterErrors.OrderSuperseded.selector);
         _autoWith(alice, NFPM, r3, AutoAction.AUTO_ADJUST, data, order, sig);
         // the newer order keeps running
@@ -317,7 +348,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
     function test_oneShotRebalance_recordsReference() public {
         (uint256 r,) = _aliceMints();
         _churn();
-        bytes memory data = abi.encode(_adjustParams(r));
+        bytes memory data = abi.encode(_balancedAdjust(r));
         OrderV6 memory o = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
         o.config.rebalanceConfig.recurring = false;
         (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
@@ -334,7 +365,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
     function test_olderOneShotThenRecurring_runsOnDescendant() public {
         (uint256 r,) = _aliceMints();
         _churn();
-        bytes memory data = abi.encode(_adjustParams(r));
+        bytes memory data = abi.encode(_balancedAdjust(r));
         OrderV6 memory a = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
         a.config.rebalanceConfig.recurring = false;
         (bytes memory orderA, bytes memory sigA) = _signV6(router, aliceKey, a);
@@ -350,7 +381,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         c.tickOffsetCondition.gteTickOffset = BAND;
         (bytes memory orderB, bytes memory sigB) = _signV6(router, aliceKey, b);
 
-        data = abi.encode(_adjustParams(r)); // a fresh deadline after the warp; params are not signed
+        data = abi.encode(_balancedAdjust(r)); // a fresh deadline after the warp; params are not signed
         (uint256 r1,) =
             abi.decode(_autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, orderA, sigA), (uint256, uint128));
         int24 ref1 = _tickOf(_spot());
@@ -361,11 +392,8 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
 
         _pushUp(PUSH_USDC);
         assertGt(int256(_tickOf(_spot())), int256(ref1) + int256(uint256(BAND)), "price left the band");
-        AdjustRangeParams memory p = _adjustParams(r1);
-        int24 now_ = _tickOf(_spot());
-        p.mint.tickLower = (now_ / 10) * 10 - 1000;
-        p.mint.tickUpper = p.mint.tickLower + 2000;
-        p.mint.deadline = block.timestamp;
+        int24 lo = (_tickOf(_spot()) / 10) * 10 - 1000;
+        AdjustRangeParams memory p = _balancedAdjust(r1, lo, lo + 2000);
         (uint256 r2,) = abi.decode(
             _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, abi.encode(p), orderB, sigB), (uint256, uint128)
         );
@@ -392,7 +420,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         (uint256 r,) = _aliceMints();
         _churn();
         int24 cur = _tickOf(_spot());
-        bytes memory data = abi.encode(_adjustParams(r));
+        bytes memory data = abi.encode(_balancedAdjust(r));
         OrderV6 memory o = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
         Condition memory c = o.config.rebalanceConfig.rebalanceCondition;
         c._type = OrderV6Enums.CONDITION_TICK;
@@ -406,18 +434,15 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
             abi.decode(_autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
 
         int24 ref1 = _tickOf(_spot()); // the recorded reference: the spot right after run 1
-        data = abi.encode(_adjustParams(r1));
+        data = abi.encode(_balancedAdjust(r1));
         vm.expectRevert(IOrderValidator.ConditionNotMet.selector);
         _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig);
 
         _pushUp(PUSH_USDC);
         assertGt(int256(_tickOf(_spot())), int256(ref1) + int256(uint256(BAND)), "price left the band");
         // the new range must contain the pushed price
-        AdjustRangeParams memory p = _adjustParams(r1);
-        int24 now_ = _tickOf(_spot());
-        p.mint.tickLower = (now_ / 10) * 10 - 1000;
-        p.mint.tickUpper = p.mint.tickLower + 2000;
-        p.mint.deadline = block.timestamp;
+        int24 lo = (_tickOf(_spot()) / 10) * 10 - 1000;
+        AdjustRangeParams memory p = _balancedAdjust(r1, lo, lo + 2000);
         (uint256 r2,) = abi.decode(
             _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, abi.encode(p), order, sig), (uint256, uint128)
         );
@@ -456,11 +481,8 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
 
         _pushUp(PUSH_USDC);
         assertGt(int256(_tickOf(_spot())), int256(ref) + int256(uint256(BAND)), "price left the band");
-        AdjustRangeParams memory p = _adjustParams(m);
-        int24 now_ = _tickOf(_spot());
-        p.mint.tickLower = (now_ / 10) * 10 - 1000;
-        p.mint.tickUpper = p.mint.tickLower + 2000;
-        p.mint.deadline = block.timestamp;
+        int24 lo = (_tickOf(_spot()) / 10) * 10 - 1000;
+        AdjustRangeParams memory p = _balancedAdjust(m, lo, lo + 2000);
         (uint256 m2,) =
             abi.decode(_autoWith(alice, NFPM, m, AutoAction.AUTO_ADJUST, abi.encode(p), order, sig), (uint256, uint128));
         (root, seq) = router.lineage(alice, NFPM, m2);
@@ -495,7 +517,8 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         p.decrease =
             DecreaseParams({liquidity: type(uint128).max, amount0Min: 0, amount1Min: 0, deadline: block.timestamp});
         p.destToken = WETH;
-        p.swaps = _swaps1(_step(USDC, WETH, 0, 1));
+        (,, uint256 usdc) = _principalOf(tokenId);
+        p.swaps = _swaps1(_step(USDC, WETH, 0, usdc));
         uint256 weth0 = _bal(WETH, alice);
         uint256 out = abi.decode(_auto(aliceKey, alice, NFPM, tokenId, AutoAction.AUTO_EXIT, abi.encode(p)), (uint256));
         assertGt(out, 0);
@@ -550,7 +573,7 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
 
     function test_auto_wrongChainOrNfpm_reverts() public {
         (uint256 tokenId,) = _aliceMints();
-        bytes memory data = abi.encode(_adjustParams(tokenId));
+        bytes memory data = abi.encode(_balancedAdjust(tokenId));
 
         OrderV6 memory o = _order(NFPM, tokenId);
         o.chainId = int64(int256(block.chainid)) + 1;
@@ -656,7 +679,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         // staked: the new NFT is staked for the same account, the old one is emptied into the wallet
         uint256 stakedId = _stakedA();
         (uint256 newId, uint128 liquidity) = abi.decode(
-            _run(stakedId, AutoAction.AUTO_ADJUST, abi.encode(_adjustParams(stakedId, POOL_A, TS_A))),
+            _run(stakedId, AutoAction.AUTO_ADJUST, abi.encode(_balancedAdjust(stakedId, POOL_A, TS_A))),
             (uint256, uint128)
         );
         assertTrue(newId != stakedId, "new position");
@@ -670,7 +693,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         // unstaked: the new NFT stays in the wallet
         uint256 walletId = _mint(staker, _mintParams(_key(WETH, USDC_BASE, TS_A), POOL_A, 1 ether, 2_500e6, false));
         (newId, liquidity) = abi.decode(
-            _run(walletId, AutoAction.AUTO_ADJUST, abi.encode(_adjustParams(walletId, POOL_A, TS_A))),
+            _run(walletId, AutoAction.AUTO_ADJUST, abi.encode(_balancedAdjust(walletId, POOL_A, TS_A))),
             (uint256, uint128)
         );
         assertEq(IERC721(NFPM).ownerOf(newId), staker, "new NFT in the wallet");
@@ -683,7 +706,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
     /// The same chain while staked: each new NFT is staked for the staker, so the holder check goes through the farm.
     function test_recurringRebalanceChain_staked() public {
         uint256 r = _stakedA();
-        bytes memory data = abi.encode(_adjustParams(r, POOL_A, TS_A));
+        bytes memory data = abi.encode(_balancedAdjust(r, POOL_A, TS_A));
         (bytes memory order, bytes memory sig) =
             _signV6(router, stakerKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data));
         vm.recordLogs();
@@ -691,7 +714,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
             abi.decode(_autoWith(staker, NFPM, r, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
         _assertStaked(GAUGE_A, staker, r1);
         _assertRecorded(r1, _spotA());
-        data = abi.encode(_adjustParams(r1, POOL_A, TS_A));
+        data = abi.encode(_balancedAdjust(r1, POOL_A, TS_A));
         vm.recordLogs();
         (uint256 r2,) =
             abi.decode(_autoWith(staker, NFPM, r1, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
@@ -702,7 +725,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         assertEq(seq, 2);
 
         vm.warp(block.timestamp + 1);
-        data = abi.encode(_adjustParams(r2, POOL_A, TS_A));
+        data = abi.encode(_balancedAdjust(r2, POOL_A, TS_A));
         (bytes memory order2, bytes memory sig2) =
             _signV6(router, stakerKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r2, data));
         (uint256 r3,) =
@@ -711,7 +734,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         assertEq(root, r);
         assertEq(seq, 3);
 
-        data = abi.encode(_adjustParams(r3, POOL_A, TS_A));
+        data = abi.encode(_balancedAdjust(r3, POOL_A, TS_A));
         vm.expectRevert(IRouterErrors.OrderSuperseded.selector);
         _autoWith(staker, NFPM, r3, AutoAction.AUTO_ADJUST, data, order, sig);
     }
@@ -720,7 +743,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
     /// signed on it runs on the new (restaked) position.
     function test_manualRebalance_staked_keepsRecurringChain() public {
         uint256 r = _stakedA();
-        bytes memory data = abi.encode(_adjustParams(r, POOL_A, TS_A));
+        bytes memory data = abi.encode(_balancedAdjust(r, POOL_A, TS_A));
         (bytes memory order, bytes memory sig) =
             _signV6(router, stakerKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data));
         vm.recordLogs();
@@ -733,7 +756,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         assertEq(root, r);
         assertEq(seq, 1);
 
-        data = abi.encode(_adjustParams(m, POOL_A, TS_A));
+        data = abi.encode(_balancedAdjust(m, POOL_A, TS_A));
         (uint256 m2,) =
             abi.decode(_autoWith(staker, NFPM, m, AutoAction.AUTO_ADJUST, data, order, sig), (uint256, uint128));
         _assertStaked(GAUGE_A, staker, m2);
@@ -751,6 +774,16 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
             DecreaseParams({liquidity: type(uint128).max, amount0Min: 0, amount1Min: 0, deadline: block.timestamp});
         p.destToken = WETH;
         p.performanceFeeX64 = PERF_FEE_X64;
+        (uint160 sqrtP,,,,,) = ITestPool(POOL_A).slot0();
+        deal(WETH, address(swapper), 100 ether);
+        p.swaps = new SwapParams[](1);
+        p.swaps[0] = SwapParams({
+            tokenIn: USDC_BASE,
+            amountIn: 0,
+            tokenOut: WETH,
+            amountOutMin: 0,
+            swapData: abi.encodeCall(MockSwapRouter.swapAt, (USDC_BASE, WETH, RebalanceMath.quote1(sqrtP, 1e12), 1e12))
+        });
         uint256 weth0 = _bal(WETH, staker);
         uint256 out = abi.decode(_run(tokenId, AutoAction.AUTO_EXIT, abi.encode(p)), (uint256));
         assertGt(out, 0);
@@ -802,7 +835,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         uint256 tokenId = _stakedA();
         (address mallory, uint256 malloryKey) = makeAddrAndKey("aeroMallory");
         (bytes memory order, bytes memory sig) = _signV6(router, malloryKey, _order(NFPM, tokenId));
-        bytes memory data = abi.encode(_adjustParams(tokenId, POOL_A, TS_A));
+        bytes memory data = abi.encode(_balancedAdjust(tokenId, POOL_A, TS_A));
         vm.expectRevert(IRouterErrors.NotPositionHolder.selector);
         _autoWith(mallory, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
         _assertStaked(GAUGE_A, staker, tokenId);
@@ -811,7 +844,7 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
     function test_auto_paramsTargetMismatch_staked_reverts() public {
         uint256 tokenId = _stakedA();
         uint256 other = _mint(staker, _mintParams(_key(WETH, USDC_BASE, TS_A), POOL_A, 1 ether, 2_500e6, true));
-        bytes memory data = abi.encode(_adjustParams(other, POOL_A, TS_A));
+        bytes memory data = abi.encode(_balancedAdjust(other, POOL_A, TS_A));
         (bytes memory order, bytes memory sig) = _signV6(router, stakerKey, _order(NFPM, tokenId));
         vm.expectRevert(IOrderValidator.WrongTarget.selector);
         _autoWith(staker, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);

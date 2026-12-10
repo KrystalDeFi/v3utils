@@ -24,8 +24,11 @@ import {
     DecreaseAndSwapParams,
     AdjustRangeParams,
     CompoundParams,
-    HarvestParams
+    HarvestParams,
+    Position
 } from "../../../src/router/RouterTypes.sol";
+import {IAdapter} from "../../../src/router/interfaces/IAdapter.sol";
+import {RebalanceMath} from "../flows/RebalanceMath.sol";
 import {MockSwapRouter} from "../mocks/MockSwapRouter.sol";
 import {CoreHarness} from "../mocks/CoreHarness.sol";
 import {RouterTestBase} from "../RouterTestBase.sol";
@@ -208,6 +211,22 @@ abstract contract AeroFarmBase is RouterTestBase {
         p.nfpm = NFPM;
         p.tokenId = tokenId;
         p.mint = MintParams({tickLower: lower, tickUpper: upper, minLiquidity: 0, deadline: block.timestamp});
+    }
+
+    /// @dev `_adjustParams` plus a spot fill that re-deposits the whole principal, as the backend builds a rebalance
+    /// (the guard refuses one that leaves more than the signed slippage in the wallet).
+    function _balancedAdjust(uint256 tokenId, address pool, int24 ts) internal returns (AdjustRangeParams memory p) {
+        p = _adjustParams(tokenId, pool, ts);
+        (uint160 sqrtP,,,,,) = ITestPool(pool).slot0();
+        Position memory pos = IAdapter(adapter).positionView(NFPM, tokenId);
+        (uint256 a0, uint256 a1) = RebalanceMath.principal(sqrtP, pos.tickLower, pos.tickUpper, pos.liquidity);
+        (bool zeroForOne, uint256 amountIn) = RebalanceMath.balancing(sqrtP, p.mint.tickLower, p.mint.tickUpper, a0, a1);
+        if (amountIn == 0) return p;
+        p.swaps = new SwapParams[](1);
+        p.swaps[0] = zeroForOne
+            ? _mockStep(pos.key.token0, amountIn, pos.key.token1, RebalanceMath.quote0(sqrtP, amountIn))
+            : _mockStep(pos.key.token1, amountIn, pos.key.token0, RebalanceMath.quote1(sqrtP, amountIn));
+        p.swaps[0].amountOutMin = 0;
     }
 
     function _harvestParams(uint256 tokenId, address destToken, SwapParams[] memory swaps)

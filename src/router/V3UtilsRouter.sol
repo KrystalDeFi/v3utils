@@ -93,6 +93,8 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     error ValueLoss(uint256 valueIn, uint256 valueOut);
     error GuardMismatch();
     error InvalidPriceRef();
+    error NotConverted(uint256 valueIn, uint256 unconverted);
+    error ShortRedeposit(uint256 base, uint256 redeposited);
     event LockedForever();
     event CancelOrder(address user, bytes32 hash, bytes signature);
 

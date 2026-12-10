@@ -158,6 +158,8 @@ contract SelectorsTest is Test {
         assertEq(V3UtilsRouter.ValueLoss.selector, IPriceGuard.ValueLoss.selector);
         assertEq(V3UtilsRouter.GuardMismatch.selector, IPriceGuard.GuardMismatch.selector);
         assertEq(V3UtilsRouter.InvalidPriceRef.selector, IPriceGuard.InvalidPriceRef.selector);
+        assertEq(V3UtilsRouter.NotConverted.selector, IPriceGuard.NotConverted.selector);
+        assertEq(V3UtilsRouter.ShortRedeposit.selector, IPriceGuard.ShortRedeposit.selector);
     }
 
     function test_sizes() public {

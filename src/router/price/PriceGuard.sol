@@ -32,6 +32,11 @@ contract PriceGuard is IPriceGuard {
         int24 tickUpper;
         uint128 liquidity0;
         uint256 tolerance;
+        // exit (not withdrawOnly), range order, harvest (not keepAsPaid): the one token the account is paid in
+        bool single;
+        address want; // address(0) is native
+        bool rebalance;
+        bool compoundFees;
     }
 
     constructor(int24 maxDeviationTicks_) {
@@ -62,6 +67,7 @@ contract PriceGuard is IPriceGuard {
         p.tickUpper = pos.tickUpper;
         p.liquidity0 = pos.liquidity;
         p.posTwap = _gate(r.adapter, r.positionPool);
+        _shape(o, p);
 
         uint256 n = o.priceRefs.length;
         p.refTokens = new address[](n);
@@ -80,6 +86,23 @@ contract PriceGuard is IPriceGuard {
         p.accountBal = _balances(r, p.tokens, r.account);
         p.feeTakerBal = _balances(r, p.tokens, r.feeTaker);
         return abi.encode(p);
+    }
+
+    function _shape(OrderV6 memory o, Pre memory p) private pure {
+        uint8 t = o.orderType;
+        if (t == OrderV6Enums.ORDER_REBALANCE) {
+            p.rebalance = true;
+            p.compoundFees = o.config.rebalanceConfig.compoundFees;
+        } else if (t == OrderV6Enums.ORDER_RANGE_ORDER) {
+            p.single = true;
+            p.want = o.config.rangeOrderConfig.condition.zeroToOne ? p.token1 : p.token0;
+        } else if (t == OrderV6Enums.ORDER_AUTO_EXIT) {
+            p.single = !o.config.autoExitConfig.action.withdrawOnly;
+            p.want = o.config.autoExitConfig.action.tokenOutAddress;
+        } else if (t == OrderV6Enums.ORDER_AUTO_HARVEST) {
+            p.single = !o.config.autoHarvestConfig.action.keepAsPaid;
+            p.want = o.config.autoHarvestConfig.action.tokenOutAddress;
+        }
     }
 
     function _gate(address adapter, address pool) private view returns (int24 twap) {
@@ -175,18 +198,64 @@ contract PriceGuard is IPriceGuard {
                 || rep.paidTokens.length != rep.paidAmounts.length
         ) revert GuardMismatch();
 
-        (valueIn, valueOut) = _positionValues(r, p, mintedTokenId);
+        uint256 posIn;
+        uint256 minted;
+        (posIn, valueOut, minted) = _positionValues(r, p, mintedTokenId);
 
-        valueIn += _earned(r.weth, p, rep.earnedTokens, rep.earnedAmounts);
+        valueIn = posIn + _earned(r.weth, p, rep.earnedTokens, rep.earnedAmounts);
         (uint256 inB, uint256 outB) = _walletDeltas(r, p, rep);
         valueIn += inB;
         valueOut += outB;
 
-        if (valueIn == 0) return (0, valueOut);
         // a signed total of 100% or more accepts any loss
-        if (p.tolerance < 1 << 64 && valueOut << 64 < valueIn * ((1 << 64) - p.tolerance)) {
-            revert ValueLoss(valueIn, valueOut);
+        if (valueIn == 0 || p.tolerance >= 1 << 64) return (valueIn, valueOut);
+        if (valueOut << 64 < valueIn * ((1 << 64) - p.tolerance)) revert ValueLoss(valueIn, valueOut);
+        if (p.rebalance && mintedTokenId != 0) _redeposited(r.weth, p, rep, posIn, minted);
+        if (p.single && r.feeTaker != r.account) _converted(r, p, rep, valueIn);
+    }
+
+    /// @dev What a rebalance re-deposits is the removed liquidity, plus the collected pool fees with `compoundFees`,
+    /// less the fees charged; farm rewards go to the wallet. The new position must hold that, less the signed
+    /// slippage (swap plus liquidity: a swap's loss also lowers what can be minted), so the operator cannot mint dust
+    /// and send the principal to the wallet.
+    function _redeposited(address weth, Pre memory p, FlowReports calldata rep, uint256 posIn, uint256 minted)
+        private
+        pure
+    {
+        uint256 base = posIn;
+        if (p.compoundFees) {
+            for (uint256 i; i < rep.earnedTokens.length; ++i) {
+                address t = rep.earnedTokens[i];
+                if (t == p.token0 || t == p.token1) base += _value(weth, p, t, rep.earnedAmounts[i]);
+            }
         }
+        uint256 fees = _earned(weth, p, rep.feeTokens, rep.feeAmounts);
+        base = base > fees ? base - fees : 0;
+        if (minted << 64 < base * ((1 << 64) - p.tolerance)) revert ShortRedeposit(base, minted);
+    }
+
+    /// @dev What the account was paid in value-set tokens other than the signed output token (counted as in
+    /// `_deltas`) may be at most the signed slippage share of `valueIn`. Skipped when the fee taker is the account,
+    /// whose fees in other tokens are then paid to it.
+    function _converted(GuardRequest calldata r, Pre memory p, FlowReports calldata rep, uint256 valueIn) private view {
+        uint256 other;
+        for (uint256 i; i < p.tokens.length; ++i) {
+            address t = p.tokens[i];
+            if (_sameToken(r.weth, t, p.want)) continue;
+            uint256 b = _bal(r, t, r.account);
+            if (b <= p.accountBal[i]) continue;
+            uint256 gain = b - p.accountBal[i];
+            uint256 allowed = _reported(r, t, rep.paidTokens, rep.paidAmounts);
+            other += _value(r.weth, p, t, gain < allowed ? gain : allowed);
+        }
+        if (other << 64 > valueIn * p.tolerance) revert NotConverted(valueIn, other);
+    }
+
+    /// @dev Native (`address(0)`) and `weth` are one token here.
+    function _sameToken(address weth, address a, address b) private pure returns (bool) {
+        if (a == weth) a = address(0);
+        if (b == weth) b = address(0);
+        return a == b;
     }
 
     function _earned(address weth, Pre memory p, address[] calldata tokens, uint256[] calldata amounts)
@@ -227,11 +296,12 @@ contract PriceGuard is IPriceGuard {
         outV += outF;
     }
 
-    /// @dev PVs at the fair price: liquidity removed from or added to `tokenId`, and the minted position.
+    /// @dev PVs at the fair price: liquidity removed from or added to `tokenId`, and the minted position (`minted`,
+    /// also in `outV`).
     function _positionValues(GuardRequest calldata r, Pre memory p, uint256 mintedTokenId)
         private
         view
-        returns (uint256 inV, uint256 outV)
+        returns (uint256 inV, uint256 outV, uint256 minted)
     {
         uint128 l1 = _liquidityNow(r);
         if (p.liquidity0 > l1) inV = _pv(r.weth, p, p.tickLower, p.tickUpper, p.liquidity0 - l1);
@@ -239,7 +309,8 @@ contract PriceGuard is IPriceGuard {
         if (mintedTokenId != 0) {
             Position memory m = IAdapter(r.adapter).positionView(r.nfpm, mintedTokenId);
             if (m.key.token0 != p.token0 || m.key.token1 != p.token1) revert GuardMismatch();
-            outV += _pv(r.weth, p, m.tickLower, m.tickUpper, m.liquidity);
+            minted = _pv(r.weth, p, m.tickLower, m.tickUpper, m.liquidity);
+            outV += minted;
         }
     }
 
