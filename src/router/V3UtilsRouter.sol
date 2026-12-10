@@ -70,6 +70,29 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     /// @dev Emitted by the `AutomationPrice` library (delegatecalled): declared here so the ABI carries it.
     event ReferencePriceRecorded(address indexed nfpm, uint256 indexed tokenId, uint160 sqrtPriceX96);
+
+    /// @dev Raised by the order validator and the price guard and bubbled unchanged out of `executeAutomation`: declared
+    /// here (same signatures as `IOrderValidator` / `IPriceGuard`) so the ABI the backend decodes reverts with carries
+    /// them. `ConditionNotMet` is "not triggered", `PriceDeviation` / `ValueLoss` are retried.
+    error ActionNotAllowed();
+    error WrongTarget();
+    error EmptyPosition();
+    error FeeAboveSigned();
+    error CompoundFeesMismatch();
+    error WrongSwapToken();
+    error WrongDestToken();
+    error NotFullExit();
+    error SwapsNotAllowed();
+    error RangeMismatch();
+    error ConditionNotMet();
+    error NoReferencePrice();
+    error MissingPriceRef(address token);
+    error BadPriceRef();
+    error UnpricedRewardSwap();
+    error PriceDeviation(address pool);
+    error ValueLoss(uint256 valueIn, uint256 valueOut);
+    error GuardMismatch();
+    error InvalidPriceRef();
     event LockedForever();
     event CancelOrder(address user, bytes32 hash, bytes signature);
 

@@ -300,7 +300,7 @@ Branch `feat/v3-router-enforcement`. Test run at the end of the branch: 474 test
 **Type strings.** The final v6 EIP-712 types (17 structs plus `PriceRef[] priceRefs` on `Order`, `uint64` slippages and
 `timeBuffer`) are in `test/router/fixtures/order-v6.json` (`types`, a sample `message` and `_expectedDigest`); the
 fixture is the contract with the FE and lp-auto-txn. Domain unchanged: `V3UtilsRouter` / `1` / chainId / router.
-`Order(int64 chainId,address nfpmAddress,uint256 tokenId,uint8 orderType,OrderConfig config,uint64 signatureTime,uint64 expiration,uint256 nonce,PriceRef[] priceRefs)`;
+`Order(int64 chainId,address account,address nfpmAddress,uint256 tokenId,uint8 orderType,OrderConfig config,uint64 signatureTime,uint64 expiration,uint256 nonce,PriceRef[] priceRefs)` (`account` since f5599ea);
 `PriceRef(address token,address nfpm,address pairToken,uint24 fee,int24 tickSpacing)`.
 
 **Storage.** Router-own regular storage, in order (`forge inspect V3UtilsRouter storageLayout`):

@@ -32,8 +32,8 @@ library AutomationPrice {
     /// @notice A pool the run needs is still growing its oracle history; the run did nothing.
     event TwapWarming(address indexed account, bytes32 indexed digest, address pool);
 
-    /// @notice The reference price for `nfpm`'s position `tokenId`, minted by an automated rebalance (recurring or
-    /// one-shot), was recorded: the pool's spot right after the run that minted it.
+    /// @notice The reference price for `nfpm`'s position `tokenId` was recorded: the pool's spot right after the
+    /// rebalance that minted it, automated (recurring or one-shot) or a user's own linked `adjustRange`.
     event ReferencePriceRecorded(address indexed nfpm, uint256 indexed tokenId, uint160 sqrtPriceX96);
 
     /// @notice Builds the position view through the NFPM's adapter (delegatecall, as flows do) and `staticcall`s the

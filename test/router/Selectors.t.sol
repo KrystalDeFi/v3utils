@@ -18,6 +18,8 @@ import {ICoreMint} from "../../src/router/interfaces/ICoreMint.sol";
 import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
 import {IAdapter} from "../../src/router/interfaces/IAdapter.sol";
 import {IFarm} from "../../src/router/interfaces/IFarm.sol";
+import {IOrderValidator} from "../../src/router/interfaces/IOrderValidator.sol";
+import {IPriceGuard} from "../../src/router/interfaces/IPriceGuard.sol";
 
 /// @notice Guards that need no fork: module selectors never shadow the router's own, and every deployed piece fits
 /// the contract size limit.
@@ -135,6 +137,29 @@ contract SelectorsTest is Test {
     /// default profile has no `fs_permissions`, so `out/*.json` is not read here. The router links one external
     /// library, `AutomationPrice` (DELEGATECALL-linked; forge auto-deploys and links it here), so its own size is
     /// checked too; every other contract links nothing (`jq '.bytecode.linkReferences' out/<C>.sol/<C>.json`).
+    /// @dev The router's ABI copies of the validator and guard errors match the originals.
+    function test_routerAbiCarriesValidatorAndGuardErrors() public pure {
+        assertEq(V3UtilsRouter.ActionNotAllowed.selector, IOrderValidator.ActionNotAllowed.selector);
+        assertEq(V3UtilsRouter.WrongTarget.selector, IOrderValidator.WrongTarget.selector);
+        assertEq(V3UtilsRouter.EmptyPosition.selector, IOrderValidator.EmptyPosition.selector);
+        assertEq(V3UtilsRouter.FeeAboveSigned.selector, IOrderValidator.FeeAboveSigned.selector);
+        assertEq(V3UtilsRouter.CompoundFeesMismatch.selector, IOrderValidator.CompoundFeesMismatch.selector);
+        assertEq(V3UtilsRouter.WrongSwapToken.selector, IOrderValidator.WrongSwapToken.selector);
+        assertEq(V3UtilsRouter.WrongDestToken.selector, IOrderValidator.WrongDestToken.selector);
+        assertEq(V3UtilsRouter.NotFullExit.selector, IOrderValidator.NotFullExit.selector);
+        assertEq(V3UtilsRouter.SwapsNotAllowed.selector, IOrderValidator.SwapsNotAllowed.selector);
+        assertEq(V3UtilsRouter.RangeMismatch.selector, IOrderValidator.RangeMismatch.selector);
+        assertEq(V3UtilsRouter.ConditionNotMet.selector, IOrderValidator.ConditionNotMet.selector);
+        assertEq(V3UtilsRouter.NoReferencePrice.selector, IOrderValidator.NoReferencePrice.selector);
+        assertEq(V3UtilsRouter.MissingPriceRef.selector, IOrderValidator.MissingPriceRef.selector);
+        assertEq(V3UtilsRouter.BadPriceRef.selector, IOrderValidator.BadPriceRef.selector);
+        assertEq(V3UtilsRouter.UnpricedRewardSwap.selector, IOrderValidator.UnpricedRewardSwap.selector);
+        assertEq(V3UtilsRouter.PriceDeviation.selector, IPriceGuard.PriceDeviation.selector);
+        assertEq(V3UtilsRouter.ValueLoss.selector, IPriceGuard.ValueLoss.selector);
+        assertEq(V3UtilsRouter.GuardMismatch.selector, IPriceGuard.GuardMismatch.selector);
+        assertEq(V3UtilsRouter.InvalidPriceRef.selector, IPriceGuard.InvalidPriceRef.selector);
+    }
+
     function test_sizes() public {
         _assertSize("V3UtilsRouter", address(new V3UtilsRouter()).code.length);
         _assertSize("CoreMint", address(new CoreMint()).code.length);

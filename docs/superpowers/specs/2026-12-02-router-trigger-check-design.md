@@ -164,8 +164,9 @@ the same event. Alternative not taken: record a TWAP-clamped spot (about 20k gas
 - Otherwise (signed on an ancestor in the lineage, i.e. a recurring run from the second on): the recorded
   `refSqrtPriceX96[keccak(nfpm, tokenId)]`. Zero → revert `NoReferencePrice()`. That cannot happen: a target that is
   not the order's own tokenId must be a lineage descendant (`_checkLineage`, else `NotInLineage`), lineage links only
-  positions minted by automated `AUTO_ADJUST`, and every automated `AUTO_ADJUST` records its mint, one-shot included
-  (§6.2). The router has no earlier deployments.
+  positions minted by an automated `AUTO_ADJUST` or by a user's own `adjustRange` through `execute` (since
+  2026-12-09), and both record their mint (§6.2). The router has no earlier deployments. A manual record is the
+  post-flow spot with no spot-vs-TWAP gate before it, so nothing may treat the reference as TWAP-checked.
   *Corrected 2026-12-08 (R6).* The earlier text said a descendant reachable by an ancestor's order "was minted by a
   recurring run". A one-shot automated rebalance also mints a linked descendant: with an older one-shot A and a newer
   recurring B both signed on P, A running first mints C, and B passes lineage (`(P, 0)` ≤ `(P, 1)`) and supersede
@@ -226,8 +227,9 @@ Router orders are told apart by `SignatureVersion` (the v6 integration adds the 
 version branch today, so items 1–2 add one).
 
 1. **Recurring child reference from the chain.** For router (v6) orders, `position_mapping_monitor` sets the child
-   order's `RebalanceConfig.Condition.SqrtPriceX96` from the `ReferencePriceRecorded` event of the same transaction,
-   not from `poolManager.GetPools`.
+   order's `RebalanceConfig.Condition.SqrtPriceX96` from the `ReferencePriceRecorded` event whose `(nfpm, tokenId)`
+   is the child position, not from `poolManager.GetPools`. Match on `(nfpm, tokenId)`, not on "the event of the same
+   transaction": a batch of manual rebalances emits several in one transaction.
 2. **`price_offset` on close.** For v6 orders, the triggerer evaluates `price_offset` on the candle close instead of
    High/Low, so it stops firing on wicks the contract will reject.
 3. **`ConditionNotMet` means "not triggered".** Whether in simulation or on-chain: do not mark the order executed or
@@ -317,7 +319,8 @@ Plan: `docs/superpowers/plans/2026-12-02-router-trigger-check.md`; commits from 
   against 1,831,660 at the final tree. (The test's own gas, which nets refunds, is 3,088,087 against 3,132,609, +44.5k.)
   Breakdown: recording about 43.6k (minted `position` read 8.9k, `poolState` 6.2k, cold SSTORE 22.1k, LOG about 1.8k,
   about 4.6k of delegatecall hops), the validate path +11.3k (`TriggerCheck` about 6.3k, library hop about 5k). The
-  final-review wave removed a 12.3k `OrderV6` re-decode from `check` (the router now passes `run.recurring` in; the
+  final-review wave removed a 12.3k `OrderV6` re-decode from `check` (at the time the router passed `run.recurring` in; since R6 `check` takes no `recurring` and every automated
+  mint records; the
   delta was +67.3k before), and `sqrtDiff` now starts Newton at `ceilSqrt(a - b) * ceilSqrt(a + b)` (b near a took up
   to about 100 iterations, 52k to 99k gas; now under 15k, see `test_sqrtDiff_nearEqual_isCheap`).
 
