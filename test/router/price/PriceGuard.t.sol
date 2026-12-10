@@ -663,8 +663,7 @@ contract PriceGuardTest is OrderV6Builder {
         vm.deal(account, viaView * 1e12 + nativeWei);
         address[] memory pt = new address[](3);
         uint256[] memory pa = new uint256[](3);
-        (pt[0], pa[0], pt[1], pa[1], pt[2], pa[2]) =
-            (address(token1), p1, weth, viaView, address(0), nativeWei);
+        (pt[0], pa[0], pt[1], pa[1], pt[2], pa[2]) = (address(token1), p1, weth, viaView, address(0), nativeWei);
         (address[] memory n, uint256[] memory na) = _none();
         (, uint256 vout) = guard.check(r, abi.encode(o), pre, 0, _rep(n, na, n, na, pt, pa));
         assertEq(vout, p0 + p1);

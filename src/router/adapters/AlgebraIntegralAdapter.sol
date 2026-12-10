@@ -53,6 +53,29 @@ interface IFarmingCenter {
     function collectRewards(IncentiveKey memory key, uint256 tokenId)
         external
         returns (uint256 reward, uint256 bonusReward);
+
+    function eternalFarming() external view returns (address);
+}
+
+/// @dev Algebra Integral v1.2.3+ eternal farming; earlier versions have none of these.
+interface IEternalFarmingBuffer {
+    function defaultFarmingBuffer() external view returns (uint64);
+
+    function poolFarmingBuffer(address pool) external view returns (uint64);
+
+    function isBufferExempt(address owner) external view returns (bool);
+
+    function farms(uint256 tokenId, bytes32 incentiveId)
+        external
+        view
+        returns (
+            uint128 liquidity,
+            int24 tickLower,
+            int24 tickUpper,
+            uint64 enteredTimestamp,
+            uint256 innerRewardGrowth0,
+            uint256 innerRewardGrowth1
+        );
 }
 
 interface IIntegralFactory {
@@ -89,7 +112,9 @@ contract AlgebraIntegralAdapter is AdapterBase {
     /// @dev A liquidity change on a farmed position credits its accrued farming rewards to whoever owns the NFT then
     /// (Algebra `FarmingCenter._updatePosition`), and only that owner can claim them: during a flow, the router. So
     /// they are collected first, credited to the account; the router may call `collectRewards` as the account's
-    /// approved operator. An NFPM without a farming center never credits anyone.
+    /// approved operator. An NFPM without a farming center never credits anyone. Within a v1.2.3 farming buffer they
+    /// are left alone: collecting would forfeit them, and a flow that changes no liquidity (harvest, a quiet
+    /// compound) would otherwise not touch them at all.
     function beforeCustody(address nfpm, uint256 tokenId) external payable override onlyDelegateCall {
         (bool ok, bytes memory ret) = nfpm.staticcall(abi.encodeCall(IIntegralFarmingNfpm.farmingCenter, ()));
         if (!ok || ret.length < 32) return;
@@ -99,7 +124,25 @@ contract AlgebraIntegralAdapter is AdapterBase {
         if (incentiveId == bytes32(0)) return;
         IncentiveKey memory key;
         (key.rewardToken, key.bonusRewardToken, key.pool, key.nonce) = IFarmingCenter(center).incentiveKeys(incentiveId);
+        if (_inFarmingBuffer(nfpm, center, key.pool, incentiveId, tokenId)) return;
         IFarmingCenter(center).collectRewards(key, tokenId);
+    }
+
+    /// @dev v1.2.3 `AlgebraEternalFarming._accountRewards`: rewards collected before `enteredTimestamp + buffer` are
+    /// forfeited unless the owner is exempt. A farming without `defaultFarmingBuffer` has no buffer.
+    function _inFarmingBuffer(address nfpm, address center, address pool_, bytes32 incentiveId, uint256 tokenId)
+        private
+        view
+        returns (bool)
+    {
+        address farming = IFarmingCenter(center).eternalFarming();
+        (bool ok, bytes memory ret) = farming.staticcall(abi.encodeCall(IEternalFarmingBuffer.defaultFarmingBuffer, ()));
+        if (!ok || ret.length < 32) return false;
+        uint256 buffer = IEternalFarmingBuffer(farming).poolFarmingBuffer(pool_);
+        if (buffer == 0) buffer = abi.decode(ret, (uint64));
+        if (buffer == 0 || IEternalFarmingBuffer(farming).isBufferExempt(INfpm(nfpm).ownerOf(tokenId))) return false;
+        (,,, uint64 entered,,) = IEternalFarmingBuffer(farming).farms(tokenId, incentiveId);
+        return block.timestamp < entered + buffer;
     }
 
     function _tokens(address nfpm, uint256 tokenId) internal view override returns (address token0, address token1) {
