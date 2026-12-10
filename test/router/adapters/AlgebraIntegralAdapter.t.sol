@@ -68,7 +68,9 @@ contract AlgebraIntegralAdapterTest is AdapterConformance {
     function _setUpFixture() internal override returns (Fixture memory x) {
         _forkAvalanche();
         x.nfpm = 0x3fED017EC0f5517Cdf2E8a9a4156c64d74252146;
-        x.adapter = address(new AlgebraIntegralAdapter());
+        address[] memory trusted = new address[](1);
+        trusted[0] = CUSTOM_DEPLOYER;
+        x.adapter = address(new AlgebraIntegralAdapter(trusted));
         x.key = PoolKey({
             token0: 0x2b2C81e08f1Af8835a78Bb2A90AE924ACE0eA4bE, // sAVAX
             token1: 0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7, // WAVAX
@@ -115,6 +117,19 @@ contract AlgebraIntegralAdapterTest is AdapterConformance {
     function test_ensureObservations_noOraclePlugin_reverts() public {
         vm.expectRevert(abi.encodeWithSelector(IRouterErrors.TwapUnavailable.selector, f.expectedPool));
         _exec(abi.encodeCall(AdapterHarness.ensureObservations, (f.nfpm, f.key)));
+    }
+
+    /// A custom pool's deployer picks its oracle plugin, so without the deployer on the allowlist automation
+    /// pricing is refused before the plugin is read.
+    function test_ensureObservations_untrustedDeployer_reverts() public {
+        _register(f.nfpm, address(new AlgebraIntegralAdapter(new address[](0))), address(0));
+        vm.expectRevert(abi.encodeWithSelector(IRouterErrors.UntrustedOracle.selector, f.expectedPool));
+        _exec(abi.encodeCall(AdapterHarness.ensureObservations, (f.nfpm, f.key)));
+    }
+
+    function test_constructor_atMostFourDeployers() public {
+        vm.expectRevert(bytes("at most 4 trusted deployers"));
+        new AlgebraIntegralAdapter(new address[](5));
     }
 
     function test_poolTicks_oraclePlugin_serves() public {

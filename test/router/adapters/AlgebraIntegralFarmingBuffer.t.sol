@@ -123,7 +123,7 @@ contract AlgebraIntegralFarmingBufferTest is Test {
         vm.stopPrank();
         vm.startPrank(admin);
         router.setModule(CoreHarness.takeAndPutBack.selector, address(new CoreHarness()));
-        router.setAdapter(address(inpfm = new MockIntegralFarmNfpm()), address(new AlgebraIntegralAdapter()));
+        router.setAdapter(address(inpfm = new MockIntegralFarmNfpm()), address(new AlgebraIntegralAdapter(new address[](0))));
         vm.stopPrank();
         center = new MockFarmingV123(inpfm, buffer);
         inpfm.setCenter(address(center));

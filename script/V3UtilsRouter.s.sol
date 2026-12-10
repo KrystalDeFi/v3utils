@@ -27,7 +27,9 @@ import {AutoAction} from "../src/router/RouterTypes.sol";
 /// Env (see sample.env): PRIVATE_KEY, ADMIN, OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER, NATIVE_WETH, NATIVE_MODE
 /// (0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1, aerodrome, ramses or integral)
 /// OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137, 999, 8453, 42161; 1..100), RAMSES_VOTER
-/// (only with a `ramses` NFPM: the voter its NFPM claims gauge rewards through, 0 for none), and optionally
+/// (only with a `ramses` NFPM: the voter its NFPM claims gauge rewards through, 0 for none),
+/// INTEGRAL_CUSTOM_DEPLOYERS (optional, up to 4: Integral custom-pool deployers whose pools automation may price;
+/// unset, only default pools are), and optionally
 /// AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
 /// is registered on every `aerodrome` NFPM).
 /// @dev The built-in observation targets: ceil(1.25 x 60 s / block time), block time floored at 1 s (see
@@ -66,6 +68,7 @@ contract V3UtilsRouterScript is Script {
     /// @dev Resolved before the broadcast starts, so a bad config fails with nothing sent.
     uint16 internal observationTarget;
     address internal ramsesVoter;
+    address[] internal integralDeployers;
 
     function run() external returns (Deployment memory d) {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
@@ -95,6 +98,8 @@ contract V3UtilsRouterScript is Script {
 
         observationTarget = _observationTarget();
         ramsesVoter = _ramsesVoter(kinds);
+        integralDeployers = vm.envOr("INTEGRAL_CUSTOM_DEPLOYERS", ",", new address[](0));
+        require(integralDeployers.length <= 4, "INTEGRAL_CUSTOM_DEPLOYERS: at most 4");
 
         vm.startBroadcast(deployerPrivateKey);
 
@@ -174,7 +179,7 @@ contract V3UtilsRouterScript is Script {
         if (k == 1) return address(new AlgebraV1Adapter());
         if (k == KIND_AERODROME) return address(new AerodromeAdapter(target));
         if (k == 3) return address(new RamsesV3Adapter(target, ramsesVoter));
-        return address(new AlgebraIntegralAdapter());
+        return address(new AlgebraIntegralAdapter(integralDeployers));
     }
 
     /// @dev Observation cardinality the Uni-like adapters grow a pool's ring to: ceil(1.25 x 60 s / block time), with

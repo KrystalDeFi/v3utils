@@ -93,6 +93,9 @@ interface IRouterErrors {
     // ---- price enforcement
     /// @dev The pool cannot serve a 60 s TWAP (history too short, no oracle plugin, or no pool).
     error TwapUnavailable(address pool);
+    /// @dev The pool's oracle is not trusted for automation pricing: an Integral custom pool whose deployer (which picks
+    /// the oracle plugin) is not on the adapter's allowlist. Permanent, unlike `TwapUnavailable` while warming.
+    error UntrustedOracle(address pool);
     /// @dev `executeAutomation` with no `PriceGuard` set.
     error NoPriceGuard();
     /// @dev A recurring rebalance that ran less than its `timeBuffer` (at most 12 h) after the chain's last run.

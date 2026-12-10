@@ -30,7 +30,7 @@ contract AlgebraIntegralFarmingTest is RouterTestBase {
     function setUp() public {
         vm.createSelectFork(vm.envOr("AVALANCHE_RPC_URL", AVALANCHE_RPC_DEFAULT), BLOCK);
         _deployRouter(WAVAX);
-        _register(NFPM, address(new AlgebraIntegralAdapter()), address(0));
+        _register(NFPM, address(new AlgebraIntegralAdapter(new address[](0))), address(0));
         _registerModule(ICoreModify.decreaseAndSwap.selector, address(new CoreModify()));
         owner = IERC721(NFPM).ownerOf(TOKEN_ID);
         vm.prank(owner);

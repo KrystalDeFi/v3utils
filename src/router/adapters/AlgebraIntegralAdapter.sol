@@ -97,6 +97,23 @@ contract AlgebraIntegralAdapter is AdapterBase {
     /// timepoints, only while this bit of `globalState().pluginConfig` is set.
     uint8 private constant BEFORE_SWAP_FLAG = 1;
 
+    /// @dev Custom-pool deployers whose pools may be priced for automation (zero: unused slot). A custom pool's
+    /// deployer picks its oracle plugin, and on some chains anyone can create one for any pair, so only these are
+    /// trusted; default pools (deployer 0) always are. Immutables, since the adapter runs as the router.
+    address public immutable trustedDeployer0;
+    address public immutable trustedDeployer1;
+    address public immutable trustedDeployer2;
+    address public immutable trustedDeployer3;
+
+    constructor(address[] memory trustedDeployers) {
+        uint256 n = trustedDeployers.length;
+        require(n <= 4, "at most 4 trusted deployers");
+        trustedDeployer0 = n > 0 ? trustedDeployers[0] : address(0);
+        trustedDeployer1 = n > 1 ? trustedDeployers[1] : address(0);
+        trustedDeployer2 = n > 2 ? trustedDeployers[2] : address(0);
+        trustedDeployer3 = n > 3 ? trustedDeployers[3] : address(0);
+    }
+
     function _position(address nfpm, uint256 tokenId) internal view override returns (Position memory p) {
         (,, address token0, address token1, address deployer, int24 tickLower, int24 tickUpper, uint128 liquidity,,,,) =
             IIntegralNfpm(nfpm).positions(tokenId);
@@ -170,9 +187,17 @@ contract AlgebraIntegralAdapter is AdapterBase {
     {
         pool_ = _pool(nfpm, key);
         if (pool_ == address(0)) revert TwapUnavailable(address(0));
+        if (!_trustedDeployer(key.deployer)) revert UntrustedOracle(pool_);
         (, address plugin_) = _fedPlugin(pool_);
         if (plugin_ != address(0)) (ready,) = UniOracleLib.twapOf(plugin_, GET_TIMEPOINTS);
         if (!ready) revert TwapUnavailable(pool_);
+    }
+
+    /// @dev Every pool automation prices goes through `ensureObservations` first (`AutomationPrice._warm`), so the
+    /// check there covers `poolTicks` too.
+    function _trustedDeployer(address d) private view returns (bool) {
+        return d == address(0) || d == trustedDeployer0 || d == trustedDeployer1 || d == trustedDeployer2
+            || d == trustedDeployer3;
     }
 
     function poolTicks(address pool_) external view returns (int24 spot, int24 twap) {

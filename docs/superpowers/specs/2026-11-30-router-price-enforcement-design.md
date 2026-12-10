@@ -399,6 +399,13 @@ on Uni, Slipstream and Ramses alike (confirmed on the Ramses HyperEVM fork); onl
   positions. If Blackhole later attaches an oracle plugin, automation works with no code change. Pricing such pools
   from another DEX's pool of the same pair is the path if Blackhole automation is wanted later. Note: a plugin
   factory's bytecode is not a reliable test (THENA's has no `getTimepoints` selector, yet its pools do); check pools.
+- *Added 2026-12-10 (PR #66 review, user decision):* a custom pool's deployer picks its oracle plugin, and on some
+  chains (Avalanche) anyone can create a custom pool for any pair with a plugin that serves a made-up TWAP. So
+  `AlgebraIntegralAdapter.ensureObservations` reverts `UntrustedOracle(pool)` for a custom pool whose deployer is not
+  on the adapter's allowlist (up to 4, set at construction from `INTEGRAL_CUSTOM_DEPLOYERS`); default pools are always
+  trusted. Every priced pool goes through `ensureObservations` first, so this covers `poolTicks` too. **Deploy:** the
+  BSC deploy must list THENA's custom deployers, or THENA custom-pool automation stops; Avalanche's observed
+  Blackhole deployer is `0xDcFc…5d29` (its pools have no oracle anyway).
 - A warming run (`TwapWarming`) leaves the order fully unused: one-shot, supersede, lineage and `lastRunAt` untouched.
 - Round-trip quote test (`PriceMath`) uses one tick with base/quote swapped (the plan's version double-inverted).
 - Time-buffer spacing is `min(timeBuffer, MAX_TIME_BUFFER)` after the last recurring run.
