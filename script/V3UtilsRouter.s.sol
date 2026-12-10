@@ -26,7 +26,7 @@ import {AutoAction} from "../src/router/RouterTypes.sol";
 /// once the deployment is checked.
 /// Env (see sample.env): PRIVATE_KEY, ADMIN, OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER, NATIVE_WETH, NATIVE_MODE
 /// (0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1, aerodrome, ramses or integral)
-/// OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137, 8453, 42161; 1..100), RAMSES_VOTER
+/// OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137, 999, 8453, 42161; 1..100), RAMSES_VOTER
 /// (only with a `ramses` NFPM: the voter its NFPM claims gauge rewards through, 0 for none), and optionally
 /// AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
 /// is registered on every `aerodrome` NFPM).
@@ -35,7 +35,7 @@ import {AutoAction} from "../src/router/RouterTypes.sol";
 function builtInObservationTarget(uint256 chainId) pure returns (uint16) {
     if (chainId == 1) return 8;
     if (chainId == 10 || chainId == 137 || chainId == 8453) return 40;
-    if (chainId == 56 || chainId == 42161) return 75;
+    if (chainId == 56 || chainId == 42161 || chainId == 999) return 75;
     return 0;
 }
 
@@ -180,8 +180,8 @@ contract V3UtilsRouterScript is Script {
     /// @dev Observation cardinality the Uni-like adapters grow a pool's ring to: ceil(1.25 x 60 s / block time), with
     /// the block time floored at 1 s, since a pool writes at most one observation per block timestamp (whole
     /// seconds). So 75 slots cover the 60 s window on any chain, sub-second ones included. Per-chain table; others
-    /// from OBSERVATION_TARGET (must be set, 1..100: each new slot costs about 22k gas, paid by the first mint or
-    /// warming run, and 100 slots stay far under the 2^24 per-transaction gas cap of EIP-7825).
+    /// from OBSERVATION_TARGET (must be set, 1..100). Each new slot costs about 22k gas, paid by the user actions and
+    /// warming runs on the pool, at most `UniOracleLib.MAX_GROWTH_PER_CALL` slots each.
     function _observationTarget() internal view returns (uint16) {
         uint16 builtIn = builtInObservationTarget(block.chainid);
         if (builtIn != 0) return builtIn;

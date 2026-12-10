@@ -8,6 +8,7 @@ import "v3-periphery/interfaces/ISwapRouter.sol";
 import {V3Utils} from "../../../src/V3Utils.sol";
 import {Common} from "../../../src/Common.sol";
 import {Nfpm} from "../../../src/Nfpm.sol";
+import {UniOracleLib} from "../../../src/router/price/UniOracleLib.sol";
 import {UniV3Adapter} from "../../../src/router/adapters/UniV3Adapter.sol";
 import {ICoreMint} from "../../../src/router/interfaces/ICoreMint.sol";
 import {IRouterErrors} from "../../../src/router/IRouterErrors.sol";
@@ -528,6 +529,31 @@ contract CoreMintTest is UniV3FlowBase {
         assertEq(_cardinalityNext(pool_), 1, "fresh pool starts at 1");
     }
 
+    /// @dev What a user action's bump grows a fresh pool (cardinalityNext 1) to: the target, at most one call's cap.
+    function _firstGrowth() internal view returns (uint16) {
+        uint16 target = UniV3Adapter(adapter).observationTarget();
+        uint16 capped = 1 + UniOracleLib.MAX_GROWTH_PER_CALL;
+        return target < capped ? target : capped;
+    }
+
+    /// @dev Each user action grows the ring by at most the cap, so the first bump on a fresh pool stays cheap and
+    /// later actions carry on to the target.
+    function test_bump_growsAtMostCapPerAction() public {
+        (PoolKey memory key, address pool_) = _freshPool();
+        uint256 tokenId = _directPosition(key);
+        uint16 target = UniV3Adapter(adapter).observationTarget();
+        assertGt(target, 1 + UniOracleLib.MAX_GROWTH_PER_CALL, "fixture target above one call's cap");
+        SwapAndIncreaseParams memory p = _increaseParams(tokenId, alice);
+        vm.prank(alice);
+        router.execute(abi.encodeCall(ICoreMint.swapAndIncrease, (p)));
+        assertEq(_cardinalityNext(pool_), 1 + UniOracleLib.MAX_GROWTH_PER_CALL, "first action");
+        p = _increaseParams(tokenId, alice);
+        vm.prank(alice);
+        router.execute(abi.encodeCall(ICoreMint.swapAndIncrease, (p)));
+        uint16 second = 1 + 2 * UniOracleLib.MAX_GROWTH_PER_CALL;
+        assertEq(_cardinalityNext(pool_), target < second ? target : second, "second action, up to the target");
+    }
+
     function _cardinalityNext(address pool_) internal view returns (uint16 next) {
         (,,,, next,,) = IUniswapV3Pool(pool_).slot0();
     }
@@ -568,7 +594,7 @@ contract CoreMintTest is UniV3FlowBase {
         );
         p.key = key;
         _mint(alice, p, 0);
-        assertEq(_cardinalityNext(pool_), UniV3Adapter(adapter).observationTarget(), "grown to the target");
+        assertEq(_cardinalityNext(pool_), _firstGrowth(), "grown by one call's cap");
     }
 
     function test_increase_bumpsPool() public {
@@ -578,7 +604,7 @@ contract CoreMintTest is UniV3FlowBase {
         SwapAndIncreaseParams memory p = _increaseParams(tokenId, alice);
         vm.prank(alice);
         router.execute(abi.encodeCall(ICoreMint.swapAndIncrease, (p)));
-        assertEq(_cardinalityNext(pool_), UniV3Adapter(adapter).observationTarget(), "grown to the target");
+        assertEq(_cardinalityNext(pool_), _firstGrowth(), "grown by one call's cap");
     }
 
     function test_manualAdjust_bumpsPool() public {
@@ -592,7 +618,7 @@ contract CoreMintTest is UniV3FlowBase {
         p.mint = RMintParams({tickLower: IN_LOWER, tickUpper: IN_UPPER, minLiquidity: 0, deadline: block.timestamp});
         vm.prank(alice);
         router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
-        assertEq(_cardinalityNext(pool_), UniV3Adapter(adapter).observationTarget(), "grown to the target");
+        assertEq(_cardinalityNext(pool_), _firstGrowth(), "grown by one call's cap");
     }
 
     /// @dev The bump is best effort: on a pool already at the target it changes nothing and blocks nothing.

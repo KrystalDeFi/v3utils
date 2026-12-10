@@ -124,6 +124,9 @@ New `IAdapter.ensureObservations(pool) returns (bool ready)`, delegatecalled (it
 1. If `observationCardinalityNext < T`: call `increaseObservationCardinalityNext(T)`.
 2. Else if `observe(W)` fails and the ring is **full and too short** (its oldest slot is initialized and younger than
    `W`, e.g. after a chain cut its block time): grow to `min(2 × cardinalityNext, 4 × T)`.
+3. *Revised 2026-12-10 (PR #66 review, user decision):* either growth adds at most 20 slots per call (about 450k
+   gas), and later calls continue. Growing the whole target at once (about 1.6M gas at T = 75) could run a user
+   action out of gas, which the best-effort bump cannot swallow, and did not fit HyperEVM's 2M small blocks.
 3. Return whether `observe(W)` succeeds now. Right after a bump it usually does not, for up to `W` seconds.
 
 Algebra v1 (65k built-in timepoints) returns `true` without writing. Algebra Integral returns whether its oracle

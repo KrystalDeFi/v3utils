@@ -14,16 +14,20 @@ library UniOracleLib {
     bytes4 private constant OBSERVE = 0x883bdbfd; // observe(uint32[])
     bytes4 private constant OBSERVATIONS = 0x252c09d7; // observations(uint256)
     bytes4 private constant INCREASE = 0x32148f67; // increaseObservationCardinalityNext(uint16)
+    /// @dev Most slots one call adds to the ring (each is a cold SSTORE, about 22k gas: about 450k in all), so the
+    /// best-effort bump of a user action fits any block limit (HyperEVM small blocks: 2M) and never runs the action
+    /// out of gas; later calls continue the growth.
+    uint16 internal constant MAX_GROWTH_PER_CALL = 20;
 
     /// @notice Makes the pool keep enough history for a TWAP and reports whether one is available now.
     /// @dev Spec 6.2. Below `target` the pool's cardinality is raised to it. At or above it, when the window is not
     /// served and the ring is full (cardinality has caught up with next) with an initialized oldest slot younger than
     /// the window, the ring is too short for the pool's traffic: grow to `min(2 x next, 4 x target)`. A ring still
-    /// filling, or a pool with no recent trades, is left alone.
+    /// filling, or a pool with no recent trades, is left alone. Either growth adds at most `MAX_GROWTH_PER_CALL`.
     function ensure(address pool, uint16 target) internal returns (bool ready) {
         (, uint16 index, uint16 card, uint16 next) = _slot0(pool);
         if (next < target) {
-            _grow(pool, target);
+            _grow(pool, next, target);
         } else {
             (bool served,) = twapOf(pool, OBSERVE);
             if (!served && card >= next && next > 0) {
@@ -33,7 +37,7 @@ library UniOracleLib {
                     uint256 cap = uint256(target) * 4;
                     if (grown > cap) grown = cap;
                     if (grown > type(uint16).max) grown = type(uint16).max;
-                    if (grown > next) _grow(pool, uint16(grown));
+                    if (grown > next) _grow(pool, next, uint16(grown));
                 }
             }
         }
@@ -92,7 +96,8 @@ library UniOracleLib {
         (ts,,, init) = abi.decode(ret, (uint32, int56, uint160, bool));
     }
 
-    function _grow(address pool, uint16 to) private {
+    function _grow(address pool, uint16 next, uint16 to) private {
+        if (uint256(to) > uint256(next) + MAX_GROWTH_PER_CALL) to = next + MAX_GROWTH_PER_CALL;
         (bool ok,) = pool.call(abi.encodeWithSelector(INCREASE, to));
         if (!ok) revert IRouterErrors.TwapUnavailable(pool);
     }

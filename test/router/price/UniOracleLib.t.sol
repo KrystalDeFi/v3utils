@@ -26,13 +26,16 @@ contract UniOracleLibTest is Test {
         h = new OracleLibHarness();
     }
 
-    function test_ensure_belowTarget_bumpsToTarget() public {
+    /// Below the target the ring grows toward it, at most MAX_GROWTH_PER_CALL slots a call.
+    function test_ensure_belowTarget_bumpsTowardTarget() public {
         pool.setState(0, 0, 1, 1);
         pool.setSlot(0, uint32(block.timestamp - 5), true);
         pool.setObserve(true, 0, 0);
         assertFalse(h.ensure(address(pool), 40));
+        assertEq(pool.next(), 1 + UniOracleLib.MAX_GROWTH_PER_CALL);
+        assertFalse(h.ensure(address(pool), 40));
         assertEq(pool.next(), 40);
-        assertEq(pool.bumps(), 1);
+        assertEq(pool.bumps(), 2);
     }
 
     function test_ensure_warming_noWrite() public {
@@ -50,7 +53,7 @@ contract UniOracleLibTest is Test {
         pool.setSlot(0, uint32(block.timestamp - 30), true);
         pool.setObserve(true, 0, 0);
         assertFalse(h.ensure(address(pool), 40));
-        assertEq(pool.next(), 80);
+        assertEq(pool.next(), 40 + UniOracleLib.MAX_GROWTH_PER_CALL, "doubling, capped per call");
     }
 
     function test_ensure_fullButOldestUninitialized_noWrite() public {

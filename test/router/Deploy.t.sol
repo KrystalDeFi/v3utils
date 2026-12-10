@@ -110,7 +110,7 @@ contract DeployTest is RouterTestBase {
     /// @dev Chains outside the table need OBSERVATION_TARGET in 1..100. Runs inside the Base test (env vars are
     /// process-wide), on the same fork with the chain id switched; restores Base's id at the end.
     function _assertUnknownChainNeedsObservationTarget() internal {
-        vm.chainId(999);
+        vm.chainId(4242);
         vm.setEnv("OBSERVATION_TARGET", "");
         V3UtilsRouterScript s0 = new V3UtilsRouterScript();
         vm.expectRevert();

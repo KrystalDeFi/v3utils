@@ -6,6 +6,7 @@ import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {TickMath} from "v3-core/libraries/TickMath.sol";
 import {CoreBase} from "../../../src/router/base/CoreBase.sol";
+import {UniOracleLib} from "../../../src/router/price/UniOracleLib.sol";
 import {IRouterErrors} from "../../../src/router/IRouterErrors.sol";
 import {IAdapter} from "../../../src/router/interfaces/IAdapter.sol";
 import {PoolKey, Position} from "../../../src/router/RouterTypes.sol";
@@ -304,7 +305,7 @@ abstract contract AdapterConformance is RouterTestBase {
         assertFalse(ready, "fresh pool is not ready");
         (, bytes memory ret) = pool_.staticcall(abi.encodeWithSignature("slot0()"));
         (,,,, uint16 next) = abi.decode(ret, (uint160, int24, uint16, uint16, uint16));
-        assertEq(next, target, "cardinalityNext == target");
+        assertEq(next, _firstGrowth(target), "cardinalityNext grown by at most one call's cap");
         vm.expectRevert(abi.encodeWithSelector(IRouterErrors.TwapUnavailable.selector, pool_));
         IAdapter(f.adapter).poolTicks(pool_);
 
@@ -321,6 +322,12 @@ abstract contract AdapterConformance is RouterTestBase {
         (, bool ready2) =
             abi.decode(_exec(abi.encodeCall(AdapterHarness.ensureObservations, (f.nfpm, key))), (address, bool));
         assertTrue(ready2, "ready after warm-up");
+    }
+
+    /// @dev What one `ensure` grows a fresh pool's ring (cardinalityNext 1) to.
+    function _firstGrowth(uint16 target) internal pure returns (uint16) {
+        uint16 capped = 1 + UniOracleLib.MAX_GROWTH_PER_CALL;
+        return target < capped ? target : capped;
     }
 
     function test_conformance_ensureObservations_unknownPool_reverts() public {
