@@ -621,6 +621,55 @@ contract PriceGuardTest is OrderV6Builder {
         assertEq(vout, (a0 * 995) / 1000 + (a1 * 995) / 1000);
     }
 
+    /// @dev An ENSHRINED exit (6-decimal view, nativeScale 1e12) whose position is gone; returns its fair amounts.
+    function _enshrinedExit()
+        internal
+        returns (GuardRequest memory r, OrderV6 memory o, bytes memory pre, uint256 a0, uint256 a1)
+    {
+        MockEnshrinedNative nat = new MockEnshrinedNative(6);
+        weth = address(nat);
+        adapter.setPosition(ID, Position(PoolKey(address(nat), address(token1), 3000, 60, address(0)), TL, TU, L0));
+        r = _req();
+        r.nativeMode = 1;
+        r.nativeScale = 1e12;
+        o = _exit();
+        pre = _snap(r, o);
+        (a0, a1) = PriceMath.amountsAt(0, TL, TU, L0);
+        adapter.setPosition(ID, Position(PoolKey(address(nat), address(token1), 3000, 60, address(0)), TL, TU, 0));
+    }
+
+    /// The router reports native it pays in wei; the cap must read it in view units. The flow pays 80% of the native
+    /// leg and an outside payout tops the account up to 100%: the outside 20% is not credited.
+    function test_enshrined_paidNativeWei_hidesNoShortFill() public {
+        (GuardRequest memory r, OrderV6 memory o, bytes memory pre, uint256 a0, uint256 a1) = _enshrinedExit();
+        uint256 p0 = (a0 * 80) / 100;
+        uint256 p1 = (a1 * 995) / 1000;
+        token1.mint(account, p1);
+        vm.deal(account, a0 * 1e12);
+        (address[] memory pt, uint256[] memory pa) = _fees(address(token1), p1, address(0), p0 * 1e12);
+        (address[] memory n, uint256[] memory na) = _none();
+        vm.expectPartialRevert(IPriceGuard.ValueLoss.selector);
+        guard.check(r, abi.encode(o), pre, 0, _rep(n, na, n, na, pt, pa));
+    }
+
+    /// Paid partly as the view (view units) and partly as native (wei, not a multiple of the scale): both count.
+    function test_enshrined_paidViewAndNativeWei_fullyCredited() public {
+        (GuardRequest memory r, OrderV6 memory o, bytes memory pre, uint256 a0, uint256 a1) = _enshrinedExit();
+        uint256 p0 = (a0 * 995) / 1000;
+        uint256 p1 = (a1 * 995) / 1000;
+        uint256 viaView = p0 / 2;
+        uint256 nativeWei = (p0 - viaView) * 1e12 + 1;
+        token1.mint(account, p1);
+        vm.deal(account, viaView * 1e12 + nativeWei);
+        address[] memory pt = new address[](3);
+        uint256[] memory pa = new uint256[](3);
+        (pt[0], pa[0], pt[1], pa[1], pt[2], pa[2]) =
+            (address(token1), p1, weth, viaView, address(0), nativeWei);
+        (address[] memory n, uint256[] memory na) = _none();
+        (, uint256 vout) = guard.check(r, abi.encode(o), pre, 0, _rep(n, na, n, na, pt, pa));
+        assertEq(vout, p0 + p1);
+    }
+
     function test_check_valueInZero_passes() public {
         _setPos(ID, 0);
         GuardRequest memory r = _req();

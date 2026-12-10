@@ -274,7 +274,8 @@ contract PriceGuard is IPriceGuard {
         }
     }
 
-    /// @dev Sum of the reported amounts of `token`. On an ENSHRINED chain `weth` is native, as in `_bal`.
+    /// @dev Sum of the reported amounts of `token`. On an ENSHRINED chain `weth` is native, as in `_bal`, and a native
+    /// amount is reported in wei, so it is rounded up to `weth` units (the most `_bal`'s gain can rise by).
     function _reported(GuardRequest calldata r, address token, address[] calldata tokens, uint256[] calldata amounts)
         private
         pure
@@ -284,8 +285,12 @@ contract PriceGuard is IPriceGuard {
         if (enshrined && token == r.weth) return 0;
         for (uint256 i; i < tokens.length; ++i) {
             address t = tokens[i];
-            if (enshrined && t == r.weth) t = address(0);
-            if (t == token) sum += amounts[i];
+            uint256 a = amounts[i];
+            if (enshrined) {
+                if (t == r.weth) t = address(0);
+                else if (t == address(0)) a = (a + r.nativeScale - 1) / r.nativeScale;
+            }
+            if (t == token) sum += a;
         }
     }
 
