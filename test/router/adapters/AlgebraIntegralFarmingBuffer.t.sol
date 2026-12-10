@@ -57,6 +57,7 @@ contract MockFarmingV123 {
     mapping(uint256 => mapping(bytes32 => Farm)) public farms;
     mapping(uint256 => uint256) public lastUpdate;
     mapping(address => uint256) public rewards;
+    bool public refuse;
 
     constructor(MockIntegralFarmNfpm n, uint64 buffer) {
         nfpm = n;
@@ -77,6 +78,10 @@ contract MockFarmingV123 {
         poolFarmingBuffer[POOL] = b;
     }
 
+    function setRefuse(bool r) external {
+        refuse = r;
+    }
+
     function setExempt(address owner, bool e) external {
         isBufferExempt[owner] = e;
     }
@@ -86,6 +91,7 @@ contract MockFarmingV123 {
     }
 
     function collectRewards(IncentiveKey memory, uint256 id) external returns (uint256 reward, uint256 bonus) {
+        require(!refuse, "incentive stopped");
         require(nfpm.isApprovedOrOwner(msg.sender, id), "Not approved for token");
         address owner = nfpm.ownerOf(id);
         reward = (block.timestamp - lastUpdate[id]) * 1e18;
@@ -170,6 +176,16 @@ contract AlgebraIntegralFarmingBufferTest is Test {
         skip(2 days);
         _custody();
         assertEq(center.rewards(alice), 2 days * 1e18);
+    }
+
+    /// Reward bookkeeping never blocks a flow: a farming that refuses to collect (an ended or deactivated
+    /// incentive) leaves the rewards where they are and the position is still taken.
+    function test_collectRefused_custodyStillWorks() public {
+        _setUpIntegral(0);
+        center.setRefuse(true);
+        skip(2 days);
+        _custody();
+        assertEq(center.rewards(alice), 0);
     }
 
     function test_noBuffer_collectedToOwner() public {

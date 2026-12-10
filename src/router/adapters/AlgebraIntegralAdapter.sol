@@ -114,7 +114,8 @@ contract AlgebraIntegralAdapter is AdapterBase {
     /// they are collected first, credited to the account; the router may call `collectRewards` as the account's
     /// approved operator. An NFPM without a farming center never credits anyone. Within a v1.2.3 farming buffer they
     /// are left alone: collecting would forfeit them, and a flow that changes no liquidity (harvest, a quiet
-    /// compound) would otherwise not touch them at all.
+    /// compound) would otherwise not touch them at all. Collecting is best effort: a farming that refuses (an ended or
+    /// deactivated incentive) must never block a flow, withdrawals included.
     function beforeCustody(address nfpm, uint256 tokenId) external payable override onlyDelegateCall {
         (bool ok, bytes memory ret) = nfpm.staticcall(abi.encodeCall(IIntegralFarmingNfpm.farmingCenter, ()));
         if (!ok || ret.length < 32) return;
@@ -125,7 +126,7 @@ contract AlgebraIntegralAdapter is AdapterBase {
         IncentiveKey memory key;
         (key.rewardToken, key.bonusRewardToken, key.pool, key.nonce) = IFarmingCenter(center).incentiveKeys(incentiveId);
         if (_inFarmingBuffer(nfpm, center, key.pool, incentiveId, tokenId)) return;
-        IFarmingCenter(center).collectRewards(key, tokenId);
+        try IFarmingCenter(center).collectRewards(key, tokenId) {} catch {}
     }
 
     /// @dev v1.2.3 `AlgebraEternalFarming._accountRewards`: rewards collected before `enteredTimestamp + buffer` are
