@@ -173,10 +173,11 @@ contract OrderValidator is IOrderValidator {
     }
 
     /// @dev An empty position is refused: a decrease of 0 is fees-only, which charges GAS_FEE on top of
-    /// PERFORMANCE_FEE.
+    /// PERFORMANCE_FEE. "All" is `type(uint128).max` (the flow clamps it): an exact amount could be griefed by anyone
+    /// adding dust liquidity to the position before the run.
     function _fullExit(DecreaseAndSwapParams memory p, PositionView calldata v) private pure {
         if (v.position.liquidity == 0) revert EmptyPosition();
-        if (p.decrease.liquidity < v.position.liquidity) revert NotFullExit();
+        if (p.decrease.liquidity != type(uint128).max) revert NotFullExit();
     }
 
     function _exitFees(DecreaseAndSwapParams memory p, uint64 g) private view {

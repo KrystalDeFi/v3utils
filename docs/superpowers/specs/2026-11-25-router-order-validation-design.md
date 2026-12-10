@@ -220,7 +220,7 @@ already enforces its target).
 | Action (order type) | Checks |
 |---|---|
 | AUTO_ADJUST (REBALANCE) | `position.liquidity != 0`; `compoundFees == config.compoundFees`; `gasFeeX64 <= maxGasProportionX64`; `protocolFeeX64`, `performanceFeeX64 <= maxPlatformFeeX64`; every swap's `tokenOut` is `token0` or `token1`; new range matches the gte **or** the lte action (below). |
-| AUTO_EXIT (AUTO_EXIT) | `decrease.liquidity >= position.liquidity` (the flow clamps, so this means "all"); `withdrawOnly` ⇒ `swaps` empty and `destToken` a known token (below); else `destToken == tokenOutAddress` and every swap's `tokenOut == tokenOutAddress`; fees as above. |
+| AUTO_EXIT (AUTO_EXIT) | `decrease.liquidity == type(uint128).max` (the flow clamps it to "all"; 2026-12-10: an exact amount could be griefed by anyone adding dust liquidity to the position before the run, so lp-auto-txn must encode the max); `withdrawOnly` ⇒ `swaps` empty and `destToken` a known token (below); else `destToken == tokenOutAddress` and every swap's `tokenOut == tokenOutAddress`; fees as above. |
 | AUTO_EXIT (RANGE_ORDER) | full liquidity as above (and a position with no liquidity is refused for both exits, `EmptyPosition`: a decrease of 0 is fees-only, which would add GAS_FEE to PERFORMANCE_FEE); `destToken` and every swap's `tokenOut` `== (zeroToOne ? token1 : token0)`; fees as above. |
 | AUTO_COMPOUND | `performanceFeeX64 <= maxGasProportionX64 + maxPlatformFeeX64` (gas is folded in, #9245); every swap's `tokenOut` is `token0` or `token1`. |
 | AUTO_HARVEST | `keepAsPaid` ⇒ `swaps` empty and `destToken` a known token; else `destToken == tokenOutAddress` (zero = native) and every swap's `tokenOut == tokenOutAddress`; performance fee as compound. |

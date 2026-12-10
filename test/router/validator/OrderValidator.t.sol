@@ -33,6 +33,7 @@ contract OrderValidatorTest is OrderV6Builder {
     address constant RW = address(0x5000); // a farm reward token
     uint256 constant ID = 77;
     uint128 constant LIQ = 1000;
+    uint128 constant FULL = type(uint128).max;
 
     function setUp() public {
         v = new OrderValidator(P);
@@ -316,7 +317,7 @@ contract OrderValidatorTest is OrderV6Builder {
     // ---------- auto exit ----------
 
     function test_exit_passes() public view {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T1);
         p.swaps = _swap(T1);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T1, false), _pv());
     }
@@ -332,7 +333,7 @@ contract OrderValidatorTest is OrderV6Builder {
         c.tickOffsetCondition.lteTickOffset = 60;
         o.config.autoExitConfig.condition = c;
         _expect(IOrderValidator.ConditionNotMet.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T1)), o, _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, T1)), o, _pv());
     }
 
     /// Auto exit always uses the signed reference, never the recorded one.
@@ -347,15 +348,15 @@ contract OrderValidatorTest is OrderV6Builder {
         o.config.autoExitConfig.condition = c;
         PositionView memory pv = _pvAt(61);
         pv.refSqrtPriceX96 = TickMath.getSqrtRatioAtTick(1000); // would not match at tick 61
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T1)), o, pv);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, T1)), o, pv);
     }
 
     function test_exit_withdrawOnly_passes() public view {
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, address(0))), _exitOrder(NFPM, ID, T1, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, address(0))), _exitOrder(NFPM, ID, T1, true), _pv());
     }
 
     function test_exit_withdrawOnlyWithSwaps_reverts() public {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, address(0));
+        DecreaseAndSwapParams memory p = _exitP(FULL, address(0));
         p.swaps = _swap(T1);
         _expect(IOrderValidator.SwapsNotAllowed.selector);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T1, true), _pv());
@@ -364,8 +365,8 @@ contract OrderValidatorTest is OrderV6Builder {
     /// The flow calls `destToken` even with no swaps, so it must be a token the flow already touches.
     function test_exit_withdrawOnly_unknownDest_reverts() public {
         _expect(IOrderValidator.WrongDestToken.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, address(0xE71))), _exitOrder(NFPM, ID, T1, true), _pv());
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T0)), _exitOrder(NFPM, ID, T1, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, address(0xE71))), _exitOrder(NFPM, ID, T1, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, T0)), _exitOrder(NFPM, ID, T1, true), _pv());
     }
 
     /// An empty position has only its owed tokens left, which a fees-only decrease would charge GAS_FEE on as well.
@@ -381,31 +382,36 @@ contract OrderValidatorTest is OrderV6Builder {
         _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ - 1, T1)), _exitOrder(NFPM, ID, T1, false), _pv());
     }
 
-    function test_exit_decreaseAboveLiquidity_passes() public view {
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ + 1, T1)), _exitOrder(NFPM, ID, T1, false), _pv());
+    /// A full exit is encoded as `type(uint128).max`: an exact amount would be griefed by anyone adding dust
+    /// liquidity to the position (permissionless on the NFPM) before the run.
+    function test_exit_exactLiquidity_reverts() public {
+        _expect(IOrderValidator.NotFullExit.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T1)), _exitOrder(NFPM, ID, T1, false), _pv());
+        _expect(IOrderValidator.NotFullExit.selector);
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ + 1, T1)), _rangeOrder(NFPM, ID, true), _pvAt(601));
     }
 
     function test_exit_wrongDest_reverts() public {
         _expect(IOrderValidator.WrongDestToken.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T0)), _exitOrder(NFPM, ID, T1, false), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, T0)), _exitOrder(NFPM, ID, T1, false), _pv());
     }
 
     function test_exit_swapToOtherToken_reverts() public {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T1);
         p.swaps = _swap(T0);
         _expect(IOrderValidator.WrongSwapToken.selector);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T1, false), _pv());
     }
 
     function test_exit_wrongTarget_reverts() public {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T1);
         p.tokenId = 1;
         _expect(IOrderValidator.WrongTarget.selector);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T1, false), _pv());
     }
 
     function test_exit_gasAboveSigned_reverts() public {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T1);
         p.gasFeeX64 = G + 1;
         _expect(IOrderValidator.FeeAboveSigned.selector);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T1, false), _pv());
@@ -414,7 +420,7 @@ contract OrderValidatorTest is OrderV6Builder {
     }
 
     function test_exit_protocolAndPerformanceAbove_reverts() public {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T1);
         p.protocolFeeX64 = P + 1;
         _expect(IOrderValidator.FeeAboveSigned.selector);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T1, false), _pv());
@@ -427,31 +433,31 @@ contract OrderValidatorTest is OrderV6Builder {
     // ---------- range order ----------
 
     function test_rangeOrder_passes() public view {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T1); // zeroToOne wants token1
+        DecreaseAndSwapParams memory p = _exitP(FULL, T1); // zeroToOne wants token1
         p.swaps = _swap(T1);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, true), _pvAt(601));
-        p = _exitP(LIQ, T0); // oneToZero wants token0
+        p = _exitP(FULL, T0); // oneToZero wants token0
         p.swaps = _swap(T0);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, false), _pvAt(-601));
     }
 
     function test_rangeOrder_notCrossed_reverts() public {
         _expect(IOrderValidator.ConditionNotMet.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T1)), _rangeOrder(NFPM, ID, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, T1)), _rangeOrder(NFPM, ID, true), _pv());
         _expect(IOrderValidator.ConditionNotMet.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T0)), _rangeOrder(NFPM, ID, false), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, T0)), _rangeOrder(NFPM, ID, false), _pv());
         // exactly on the edge is not crossed
         _expect(IOrderValidator.ConditionNotMet.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T1)), _rangeOrder(NFPM, ID, true), _pvAt(600));
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, T1)), _rangeOrder(NFPM, ID, true), _pvAt(600));
     }
 
     function test_rangeOrder_wrongSide_reverts() public {
         _expect(IOrderValidator.WrongDestToken.selector);
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, T0)), _rangeOrder(NFPM, ID, true), _pvAt(601));
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, T0)), _rangeOrder(NFPM, ID, true), _pvAt(601));
     }
 
     function test_rangeOrder_swapToWrongSide_reverts() public {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T1);
         p.swaps = _swap(T0);
         _expect(IOrderValidator.WrongSwapToken.selector);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, true), _pvAt(601));
@@ -472,7 +478,7 @@ contract OrderValidatorTest is OrderV6Builder {
     function test_rangeOrder_gasUsesRangeOrderConfig() public {
         OrderV6 memory o = _rangeOrder(NFPM, ID, true);
         o.config.rangeOrderConfig.action.maxGasProportionX64 = 1000;
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T1);
         p.gasFeeX64 = 1000;
         _run(AutoAction.AUTO_EXIT, abi.encode(p), o, _pvAt(601));
         p.gasFeeX64 = 1001;
@@ -481,7 +487,7 @@ contract OrderValidatorTest is OrderV6Builder {
     }
 
     function test_rangeOrder_wrongTarget_reverts() public {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T1);
         p.nfpm = address(1);
         _expect(IOrderValidator.WrongTarget.selector);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _rangeOrder(NFPM, ID, true), _pvAt(601));
@@ -574,14 +580,14 @@ contract OrderValidatorTest is OrderV6Builder {
     // ---------- price refs ----------
 
     function test_exit_outOfPairWithoutRef_reverts() public {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T2);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T2);
         p.swaps = _swap(T2);
         _expect(abi.encodeWithSelector(IOrderValidator.MissingPriceRef.selector, T2));
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, T2, false), _pv());
     }
 
     function test_exit_outOfPairWithRef_passes() public view {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T2);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T2);
         p.swaps = _swap(T2);
         OrderV6 memory o = _withPriceRef(_exitOrder(NFPM, ID, T2, false), T2, NFPM, T1, 500, 10);
         _run(AutoAction.AUTO_EXIT, abi.encode(p), o, _pv());
@@ -591,24 +597,24 @@ contract OrderValidatorTest is OrderV6Builder {
     function test_exit_toNativeWhenWethInPair_passes() public view {
         PositionView memory pv = _pv();
         pv.position.key.token1 = WETH;
-        DecreaseAndSwapParams memory p = _exitP(LIQ, address(0));
+        DecreaseAndSwapParams memory p = _exitP(FULL, address(0));
         p.swaps = _swap(address(0));
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, address(0), false), pv);
     }
 
     function test_exit_toNativeWethUnpriced_reverts() public {
-        DecreaseAndSwapParams memory p = _exitP(LIQ, address(0));
+        DecreaseAndSwapParams memory p = _exitP(FULL, address(0));
         _expect(abi.encodeWithSelector(IOrderValidator.MissingPriceRef.selector, address(0)));
         _run(AutoAction.AUTO_EXIT, abi.encode(p), _exitOrder(NFPM, ID, address(0), false), _pv());
     }
 
     function test_exit_toNativeWethRefd_passes() public view {
         OrderV6 memory o = _withPriceRef(_exitOrder(NFPM, ID, address(0), false), WETH, NFPM, T0, 3000, 60);
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, address(0))), o, _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, address(0))), o, _pv());
     }
 
     function test_exit_withdrawOnlyNeedsNoRef() public view {
-        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(LIQ, address(0))), _exitOrder(NFPM, ID, T2, true), _pv());
+        _run(AutoAction.AUTO_EXIT, abi.encode(_exitP(FULL, address(0))), _exitOrder(NFPM, ID, T2, true), _pv());
     }
 
     function test_harvest_outOfPairWithoutRef_reverts() public {
@@ -686,7 +692,7 @@ contract OrderValidatorTest is OrderV6Builder {
     function test_exit_swapsUnpricedReward_reverts() public {
         PositionView memory pv = _pv();
         pv.reward = RW;
-        DecreaseAndSwapParams memory p = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory p = _exitP(FULL, T1);
         p.swaps = _swap(T1);
         p.swaps[0].tokenIn = RW;
         _expect(IOrderValidator.UnpricedRewardSwap.selector);
@@ -704,7 +710,7 @@ contract OrderValidatorTest is OrderV6Builder {
         _expect(IOrderValidator.WrongSwapToken.selector);
         _run(AutoAction.AUTO_ADJUST, abi.encode(a), _rebalance(), _pv());
 
-        DecreaseAndSwapParams memory e = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory e = _exitP(FULL, T1);
         e.swaps = _swap(T1);
         e.swaps[0].tokenIn = evil;
         _expect(IOrderValidator.WrongSwapToken.selector);
@@ -733,7 +739,7 @@ contract OrderValidatorTest is OrderV6Builder {
     }
 
     function test_swapTokenIn_poolWethNative_pass() public view {
-        DecreaseAndSwapParams memory e = _exitP(LIQ, T1);
+        DecreaseAndSwapParams memory e = _exitP(FULL, T1);
         e.swaps = new SwapParams[](3);
         (e.swaps[0].tokenIn, e.swaps[0].tokenOut) = (T0, T1);
         (e.swaps[1].tokenIn, e.swaps[1].tokenOut) = (WETH, T1);
@@ -749,10 +755,10 @@ contract OrderValidatorTest is OrderV6Builder {
             return abi.encode(_adjust());
         }
         if (orderType == OrderV6Enums.ORDER_AUTO_EXIT && action == uint8(AutoAction.AUTO_EXIT)) {
-            return abi.encode(_exitP(LIQ, T1));
+            return abi.encode(_exitP(FULL, T1));
         }
         if (orderType == OrderV6Enums.ORDER_RANGE_ORDER && action == uint8(AutoAction.AUTO_EXIT)) {
-            return abi.encode(_exitP(LIQ, T1));
+            return abi.encode(_exitP(FULL, T1));
         }
         if (orderType == OrderV6Enums.ORDER_AUTO_COMPOUND && action == uint8(AutoAction.AUTO_COMPOUND)) {
             return abi.encode(_compoundP());
