@@ -26,6 +26,13 @@ interface IRamsesNfpm {
             uint128 tokensOwed0,
             uint128 tokensOwed1
         );
+
+    function getReward(uint256 tokenId, address[] calldata tokens) external payable;
+}
+
+interface IRamsesVoter {
+    function ram() external view returns (address);
+    function xRam() external view returns (address);
 }
 
 interface IRamsesDeployer {
@@ -42,9 +49,25 @@ interface IRamsesFactory {
 contract RamsesV3Adapter is AdapterBase {
     /// @dev Oracle cardinality every pool this adapter serves is grown to (`ceil(1.25 x 60 / blockTime)` per chain).
     uint16 public immutable observationTarget;
+    /// @dev The gauge reward tokens the NFPM claims; zero when the chain's NFPMs have no voter.
+    address public immutable ram;
+    address public immutable xRam;
 
-    constructor(uint16 observationTarget_) {
+    constructor(uint16 observationTarget_, address voter) {
         observationTarget = observationTarget_;
+        ram = voter == address(0) ? address(0) : IRamsesVoter(voter).ram();
+        xRam = voter == address(0) ? address(0) : IRamsesVoter(voter).xRam();
+    }
+
+    /// @dev `increaseLiquidity`/`decreaseLiquidity` claim the position's RAM/xRAM gauge rewards for whoever owns the
+    /// NFT then: during a flow, the router. So they are claimed first, paid to the account; the router may call
+    /// `getReward` as the account's approved operator. It reverts on a pool with no gauge, so it is tried.
+    function beforeCustody(address nfpm, uint256 tokenId) external payable override onlyDelegateCall {
+        if (ram == address(0)) return;
+        address[] memory tokens = new address[](2);
+        tokens[0] = ram;
+        tokens[1] = xRam;
+        try IRamsesNfpm(nfpm).getReward(tokenId, tokens) {} catch {}
     }
 
     function _position(address nfpm, uint256 tokenId) internal view override returns (Position memory p) {

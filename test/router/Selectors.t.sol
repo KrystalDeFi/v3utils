@@ -142,7 +142,7 @@ contract SelectorsTest is Test {
         _assertSize("UniV3Adapter", address(new UniV3Adapter(40)).code.length);
         _assertSize("AlgebraV1Adapter", address(new AlgebraV1Adapter()).code.length);
         _assertSize("AerodromeAdapter", address(new AerodromeAdapter(40)).code.length);
-        _assertSize("RamsesV3Adapter", address(new RamsesV3Adapter(40)).code.length);
+        _assertSize("RamsesV3Adapter", address(new RamsesV3Adapter(40, address(0))).code.length);
         _assertSize("AlgebraIntegralAdapter", address(new AlgebraIntegralAdapter()).code.length);
         _assertSize("OrderValidator", address(new OrderValidator(18446744073709551)).code.length);
         _assertSize("PriceGuard", address(new PriceGuard(200)).code.length);

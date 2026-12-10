@@ -14,7 +14,7 @@ contract RamsesV3AdapterTest is AdapterConformance {
     function _setUpFixture() internal override returns (Fixture memory x) {
         _forkHyperEvm();
         x.nfpm = 0xB3F77C5134D643483253D22E0Ca24627aE42ED51;
-        x.adapter = address(new RamsesV3Adapter(40));
+        x.adapter = address(new RamsesV3Adapter(40, address(0)));
         x.key = PoolKey({
             token0: 0x5555555555555555555555555555555555555555, // WHYPE
             token1: 0xb88339CB7199b77E23DB6E890353E22632Ba630f, // USDC

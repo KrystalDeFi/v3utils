@@ -10,7 +10,7 @@ import {ICoreModify} from "../src/router/interfaces/ICoreModify.sol";
 import {UniV3Adapter} from "../src/router/adapters/UniV3Adapter.sol";
 import {AlgebraV1Adapter} from "../src/router/adapters/AlgebraV1Adapter.sol";
 import {AerodromeAdapter} from "../src/router/adapters/AerodromeAdapter.sol";
-import {RamsesV3Adapter} from "../src/router/adapters/RamsesV3Adapter.sol";
+import {RamsesV3Adapter, IRamsesVoter} from "../src/router/adapters/RamsesV3Adapter.sol";
 import {AlgebraIntegralAdapter} from "../src/router/adapters/AlgebraIntegralAdapter.sol";
 import {AeroGaugeFarm} from "../src/router/farms/AeroGaugeFarm.sol";
 import {OrderValidator} from "../src/router/validator/OrderValidator.sol";
@@ -26,7 +26,9 @@ import {AutoAction} from "../src/router/RouterTypes.sol";
 /// once the deployment is checked.
 /// Env (see sample.env): PRIVATE_KEY, ADMIN, OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER, NATIVE_WETH, NATIVE_MODE
 /// (0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1, aerodrome, ramses or integral)
-/// OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137, 8453, 42161; 1..2000), and optionally AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
+/// OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137, 8453, 42161; 1..2000), RAMSES_VOTER
+/// (only with a `ramses` NFPM: the voter its NFPM claims gauge rewards through, 0 for none), and optionally
+/// AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
 /// is registered on every `aerodrome` NFPM).
 contract V3UtilsRouterScript is Script {
     struct Deployment {
@@ -54,6 +56,7 @@ contract V3UtilsRouterScript is Script {
     Deployment public deployed;
     /// @dev Resolved before the broadcast starts, so a bad config fails with nothing sent.
     uint16 internal observationTarget;
+    address internal ramsesVoter;
 
     function run() external returns (Deployment memory d) {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
@@ -82,6 +85,7 @@ contract V3UtilsRouterScript is Script {
         (address[] memory nfpms, string[] memory kinds) = _parseAdapters(vm.envString("ADAPTERS"));
 
         observationTarget = _observationTarget();
+        ramsesVoter = _ramsesVoter(kinds);
 
         vm.startBroadcast(deployerPrivateKey);
 
@@ -160,7 +164,7 @@ contract V3UtilsRouterScript is Script {
         if (k == 0) return address(new UniV3Adapter(target));
         if (k == 1) return address(new AlgebraV1Adapter());
         if (k == KIND_AERODROME) return address(new AerodromeAdapter(target));
-        if (k == 3) return address(new RamsesV3Adapter(target));
+        if (k == 3) return address(new RamsesV3Adapter(target, ramsesVoter));
         return address(new AlgebraIntegralAdapter());
     }
 
@@ -177,6 +181,22 @@ contract V3UtilsRouterScript is Script {
         uint256 t = vm.envUint("OBSERVATION_TARGET"); // reverts when unset
         require(t >= 1 && t <= 100, "OBSERVATION_TARGET must be 1..100");
         return uint16(t);
+    }
+
+    /// @dev RAMSES_VOTER must be set (0 allowed) when a `ramses` NFPM is listed, so its gauge rewards are not
+    /// silently left unclaimed; `ram()`/`xRam()` are read here so a wrong address fails before the broadcast.
+    function _ramsesVoter(string[] memory kinds) internal view returns (address voter) {
+        for (uint256 i = 0; i < kinds.length; i++) {
+            if (_kindIndex(kinds[i]) != 3) continue;
+            voter = vm.envAddress("RAMSES_VOTER"); // reverts when unset
+            if (voter != address(0)) {
+                require(
+                    IRamsesVoter(voter).ram() != address(0) && IRamsesVoter(voter).xRam() != address(0),
+                    "RAMSES_VOTER has no ram/xRam"
+                );
+            }
+            return voter;
+        }
     }
 
     function _kindIndex(string memory kind) internal pure returns (uint256) {

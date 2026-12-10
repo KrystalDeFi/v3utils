@@ -157,5 +157,17 @@ contract DeployTest is RouterTestBase {
         V3UtilsRouterScript s2 = new V3UtilsRouterScript();
         vm.expectRevert(bytes("unknown adapter kind: nope"));
         s2.run();
+
+        // a ramses NFPM needs RAMSES_VOTER, and a set one must be a voter
+        vm.setEnv("ADAPTERS", string.concat(vm.toString(UNI_NFPM), ":ramses"));
+        vm.setEnv("RAMSES_VOTER", "");
+        V3UtilsRouterScript s3 = new V3UtilsRouterScript();
+        vm.expectRevert();
+        s3.run();
+        vm.setEnv("RAMSES_VOTER", vm.toString(makeAddr("notAVoter")));
+        V3UtilsRouterScript s4 = new V3UtilsRouterScript();
+        vm.expectRevert();
+        s4.run();
+        vm.setEnv("RAMSES_VOTER", "");
     }
 }

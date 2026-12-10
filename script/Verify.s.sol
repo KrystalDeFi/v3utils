@@ -104,7 +104,7 @@ contract VerifyV3AutomationScript is CommonScript {
 /// `forge verify-contract` per entry. Constructor args: AeroGaugeFarm (AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN,
 /// AERO_COMPOUND_ENABLED, as deployed), OrderValidator and PriceGuard (the script's constants), and the uni, aerodrome
 /// and ramses adapters (OBSERVATION_TARGET, as deployed; the chain's table value when the env is unset is NOT assumed,
-/// so set it for those entries).
+/// so set it for those entries), and the ramses adapter's RAMSES_VOTER.
 contract VerifyV3UtilsRouterScript is CommonScript {
     function run() external view {
         string[] memory entries = vm.split(vm.envString("V3ROUTER_DEPLOYED"), ",");
@@ -176,10 +176,10 @@ contract VerifyV3UtilsRouterScript is CommonScript {
             args = abi.encode(uint64(18446744073709551));
         } else if (h == keccak256("PriceGuard")) {
             args = abi.encode(int24(200));
-        } else if (
-            h == keccak256("UniV3Adapter") || h == keccak256("AerodromeAdapter") || h == keccak256("RamsesV3Adapter")
-        ) {
+        } else if (h == keccak256("UniV3Adapter") || h == keccak256("AerodromeAdapter")) {
             args = abi.encode(uint16(vm.envUint("OBSERVATION_TARGET")));
+        } else if (h == keccak256("RamsesV3Adapter")) {
+            args = abi.encode(uint16(vm.envUint("OBSERVATION_TARGET")), vm.envAddress("RAMSES_VOTER"));
         } else {
             return "";
         }
