@@ -87,11 +87,29 @@ contract MockEnshrinedNative {
         return a.balance / _scale();
     }
 
+    mapping(address => mapping(address => uint256)) public allowance;
+
     function transfer(address to, uint256 amount) external returns (bool) {
-        uint256 value = amount * _scale();
-        require(msg.sender.balance >= value, "balance");
-        VM.deal(msg.sender, msg.sender.balance - value);
-        VM.deal(to, to.balance + value);
+        _move(msg.sender, to, amount);
         return true;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        require(allowance[from][msg.sender] >= amount, "allowance");
+        allowance[from][msg.sender] -= amount;
+        _move(from, to, amount);
+        return true;
+    }
+
+    function _move(address from, address to, uint256 amount) private {
+        uint256 value = amount * _scale();
+        require(from.balance >= value, "balance");
+        VM.deal(from, from.balance - value);
+        VM.deal(to, to.balance + value);
     }
 }

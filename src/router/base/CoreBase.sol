@@ -51,9 +51,12 @@ abstract contract CoreBase is IRouterErrors {
     /// reverts `InvalidToken()`: it answers the ERC20 `approve` selector, so a swap must never be able to approve one.
     ///
     /// Each start is the balance net of what `msg.value` already added: native starts at `balance - msg.value`. On an
-    /// ENSHRINED chain `weth` is a view of that same native balance, so it starts at the pre-existing native rounded
-    /// UP to `weth` units: `ceil((balance - msg.value) / nativeScale)`. Then `held(weth) * nativeScale` never exceeds
-    /// the call's own native, so not even sub-unit dust of the router's balance can be released through `weth`.
+    /// ENSHRINED chain `weth` is a view of that same native balance. When native is tracked too, `weth` starts at the
+    /// pre-existing native rounded UP to `weth` units: `ceil((balance - msg.value) / nativeScale)`, so `held(weth) *
+    /// nativeScale` never exceeds the call's own native and not even sub-unit dust of the router's balance can be
+    /// released through `weth` (the unit lost to the rounding comes back as native). Without native, the call's
+    /// native only moves as whole `weth` units, so `weth` starts rounded down: router dust (anyone can leave some)
+    /// would otherwise cost the call a unit.
     function _open(address[] memory candidates) internal view returns (Ledger memory l) {
         RouterStorage.Layout storage s = RouterStorage.layout();
         uint256 n = candidates.length;
@@ -81,6 +84,10 @@ abstract contract CoreBase is IRouterErrors {
         address weth = s.weth;
         bool enshrined = s.nativeMode == RouterStorage.NATIVE_ENSHRINED;
         uint256 preexistingNative = address(this).balance - msg.value;
+        bool nativeTracked;
+        for (uint256 i; i < count; i++) {
+            if (unique[i] == address(0)) nativeTracked = true;
+        }
         l.tokens = new address[](count);
         l.start = new uint256[](count);
         for (uint256 i; i < count; i++) {
@@ -90,7 +97,7 @@ abstract contract CoreBase is IRouterErrors {
                 l.start[i] = preexistingNative;
             } else if (enshrined && t == weth) {
                 uint256 scale = s.nativeScale;
-                l.start[i] = (preexistingNative + scale - 1) / scale;
+                l.start[i] = nativeTracked ? (preexistingNative + scale - 1) / scale : preexistingNative / scale;
             } else {
                 l.start[i] = _balanceOf(t);
             }
