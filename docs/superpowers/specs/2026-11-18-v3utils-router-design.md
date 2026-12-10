@@ -307,6 +307,13 @@ All flows follow the pipeline in §6.6. Every flow except mint uses take, act, p
   `GaugeNotLive()`, the position goes to the wallet instead, so adjustRange, compound, a partial decreaseAndSwap,
   swapAndIncrease and automated rebalances keep working. Any other stake failure still reverts. A fresh
   `swapAndMint` with `stake` still checks the gauge first and reverts.
+- **A claim also takes the account's deferred emissions** (2026-12-10, PR #66 review, accepted). Aero's
+  `claimEmissions(account, router, [tokenId])` also pays out and clears the gauge's `deferredEmissions[account]`:
+  emissions from any of the account's positions in that gauge whose mint reverted during an earlier withdraw.
+  `farm.claim` reports the router's whole reward gain, so a harvest or compound of position X also charges
+  `PERFORMANCE_FEE` on Y's deferred emissions, which X's order does not cover. Accepted: the fee is at the signed
+  rate, the emissions still reach the account (net of the fee), and the amount is non-zero only after a failed
+  emissions mint.
 - **Harvest is a user entry point too** (2026‑11‑19, user decision: rewards are fee-collectible for Krystal).
   This replaces PR #64's "no fee on harvest", where users claimed on the gauge directly.
   - `harvest(HarvestParams)` claims a staked position's farm rewards, or collects an unstaked position's trading

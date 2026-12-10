@@ -1485,7 +1485,10 @@ contract RouterTest is Test, OrderV6Builder {
         _readyAuto();
         nfpm.setOwner(R + 1, alice);
         _userAdjust(bob, R, R + 1);
-        (uint256 root, uint32 seq) = _lin(alice, R + 1);
+        (uint256 root, uint32 seq) = _lin(bob, R + 1);
+        assertEq(root, R, "linked in the caller's chain");
+        assertEq(seq, 1);
+        (root, seq) = _lin(alice, R + 1);
         assertEq(root, R + 1);
         assertEq(seq, 0);
         nextRevert = IRouterErrors.NotInLineage.selector;

@@ -1,0 +1,562 @@
+{
+  "types": {
+    "EIP712Domain": [
+      {
+        "name": "name",
+        "type": "string"
+      },
+      {
+        "name": "version",
+        "type": "string"
+      },
+      {
+        "name": "chainId",
+        "type": "uint256"
+      },
+      {
+        "name": "verifyingContract",
+        "type": "address"
+      }
+    ],
+    "TickOffsetCondition": [
+      {
+        "name": "gteTickOffset",
+        "type": "uint32"
+      },
+      {
+        "name": "lteTickOffset",
+        "type": "uint32"
+      }
+    ],
+    "PriceOffsetCondition": [
+      {
+        "name": "baseToken",
+        "type": "uint32"
+      },
+      {
+        "name": "gteOffsetSqrtPriceX96",
+        "type": "uint256"
+      },
+      {
+        "name": "lteOffsetSqrtPriceX96",
+        "type": "uint256"
+      }
+    ],
+    "TokenRatioCondition": [
+      {
+        "name": "lteToken0RatioX64",
+        "type": "int256"
+      },
+      {
+        "name": "gteToken0RatioX64",
+        "type": "int256"
+      }
+    ],
+    "Condition": [
+      {
+        "name": "type",
+        "type": "uint8"
+      },
+      {
+        "name": "sqrtPriceX96",
+        "type": "int160"
+      },
+      {
+        "name": "timeBuffer",
+        "type": "uint64"
+      },
+      {
+        "name": "tickOffsetCondition",
+        "type": "TickOffsetCondition"
+      },
+      {
+        "name": "priceOffsetCondition",
+        "type": "PriceOffsetCondition"
+      },
+      {
+        "name": "tokenRatioCondition",
+        "type": "TokenRatioCondition"
+      }
+    ],
+    "TickOffsetAction": [
+      {
+        "name": "tickLowerOffset",
+        "type": "uint32"
+      },
+      {
+        "name": "tickUpperOffset",
+        "type": "uint32"
+      }
+    ],
+    "PriceOffsetAction": [
+      {
+        "name": "baseToken",
+        "type": "uint32"
+      },
+      {
+        "name": "lowerOffsetSqrtPriceX96",
+        "type": "uint160"
+      },
+      {
+        "name": "upperOffsetSqrtPriceX96",
+        "type": "uint160"
+      }
+    ],
+    "TokenRatioAction": [
+      {
+        "name": "tickWidth",
+        "type": "uint32"
+      },
+      {
+        "name": "token0RatioX64",
+        "type": "int256"
+      }
+    ],
+    "RebalanceAction": [
+      {
+        "name": "maxGasProportionX64",
+        "type": "uint64"
+      },
+      {
+        "name": "swapSlippageX64",
+        "type": "uint64"
+      },
+      {
+        "name": "liquiditySlippageX64",
+        "type": "uint64"
+      },
+      {
+        "name": "gteType",
+        "type": "uint8"
+      },
+      {
+        "name": "tickOffsetGteAction",
+        "type": "TickOffsetAction"
+      },
+      {
+        "name": "priceOffsetGteAction",
+        "type": "PriceOffsetAction"
+      },
+      {
+        "name": "tokenRatioGteAction",
+        "type": "TokenRatioAction"
+      },
+      {
+        "name": "lteType",
+        "type": "uint8"
+      },
+      {
+        "name": "tickOffsetLteAction",
+        "type": "TickOffsetAction"
+      },
+      {
+        "name": "priceOffsetLteAction",
+        "type": "PriceOffsetAction"
+      },
+      {
+        "name": "tokenRatioLteAction",
+        "type": "TokenRatioAction"
+      }
+    ],
+    "RebalanceConfig": [
+      {
+        "name": "rebalanceCondition",
+        "type": "Condition"
+      },
+      {
+        "name": "rebalanceAction",
+        "type": "RebalanceAction"
+      },
+      {
+        "name": "compoundFees",
+        "type": "bool"
+      },
+      {
+        "name": "recurring",
+        "type": "bool"
+      }
+    ],
+    "RangeOrderCondition": [
+      {
+        "name": "zeroToOne",
+        "type": "bool"
+      }
+    ],
+    "RangeOrderAction": [
+      {
+        "name": "maxGasProportionX64",
+        "type": "uint64"
+      },
+      {
+        "name": "swapSlippageX64",
+        "type": "uint64"
+      },
+      {
+        "name": "withdrawSlippageX64",
+        "type": "uint64"
+      }
+    ],
+    "RangeOrderConfig": [
+      {
+        "name": "condition",
+        "type": "RangeOrderCondition"
+      },
+      {
+        "name": "action",
+        "type": "RangeOrderAction"
+      }
+    ],
+    "FeeBasedCondition": [
+      {
+        "name": "minFeeEarnedUsdX64",
+        "type": "int256"
+      }
+    ],
+    "TimeBasedCondition": [
+      {
+        "name": "intervalInSecond",
+        "type": "int256"
+      }
+    ],
+    "AutoCompoundCondition": [
+      {
+        "name": "type",
+        "type": "uint8"
+      },
+      {
+        "name": "feeBasedCondition",
+        "type": "FeeBasedCondition"
+      },
+      {
+        "name": "timeBasedCondition",
+        "type": "TimeBasedCondition"
+      }
+    ],
+    "AutoCompoundAction": [
+      {
+        "name": "maxGasProportionX64",
+        "type": "uint64"
+      },
+      {
+        "name": "poolSlippageX64",
+        "type": "uint64"
+      },
+      {
+        "name": "swapSlippageX64",
+        "type": "uint64"
+      }
+    ],
+    "AutoCompoundConfig": [
+      {
+        "name": "condition",
+        "type": "AutoCompoundCondition"
+      },
+      {
+        "name": "action",
+        "type": "AutoCompoundAction"
+      }
+    ],
+    "AutoExitAction": [
+      {
+        "name": "maxGasProportionX64",
+        "type": "uint64"
+      },
+      {
+        "name": "swapSlippageX64",
+        "type": "uint64"
+      },
+      {
+        "name": "liquiditySlippageX64",
+        "type": "uint64"
+      },
+      {
+        "name": "withdrawOnly",
+        "type": "bool"
+      },
+      {
+        "name": "tokenOutAddress",
+        "type": "address"
+      }
+    ],
+    "AutoExitConfig": [
+      {
+        "name": "condition",
+        "type": "Condition"
+      },
+      {
+        "name": "action",
+        "type": "AutoExitAction"
+      }
+    ],
+    "AutoHarvestAction": [
+      {
+        "name": "maxGasProportionX64",
+        "type": "uint64"
+      },
+      {
+        "name": "swapSlippageX64",
+        "type": "uint64"
+      },
+      {
+        "name": "liquiditySlippageX64",
+        "type": "uint64"
+      },
+      {
+        "name": "keepAsPaid",
+        "type": "bool"
+      },
+      {
+        "name": "tokenOutAddress",
+        "type": "address"
+      }
+    ],
+    "AutoHarvestConfig": [
+      {
+        "name": "type",
+        "type": "uint8"
+      },
+      {
+        "name": "condition",
+        "type": "AutoCompoundCondition"
+      },
+      {
+        "name": "action",
+        "type": "AutoHarvestAction"
+      }
+    ],
+    "OrderConfig": [
+      {
+        "name": "rebalanceConfig",
+        "type": "RebalanceConfig"
+      },
+      {
+        "name": "rangeOrderConfig",
+        "type": "RangeOrderConfig"
+      },
+      {
+        "name": "autoCompoundConfig",
+        "type": "AutoCompoundConfig"
+      },
+      {
+        "name": "autoExitConfig",
+        "type": "AutoExitConfig"
+      },
+      {
+        "name": "autoHarvestConfig",
+        "type": "AutoHarvestConfig"
+      }
+    ],
+    "PriceRef": [
+      {
+        "name": "token",
+        "type": "address"
+      },
+      {
+        "name": "nfpm",
+        "type": "address"
+      },
+      {
+        "name": "pairToken",
+        "type": "address"
+      },
+      {
+        "name": "fee",
+        "type": "uint24"
+      },
+      {
+        "name": "tickSpacing",
+        "type": "int24"
+      }
+    ],
+    "Order": [
+      {
+        "name": "chainId",
+        "type": "int64"
+      },
+      {
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "name": "nfpmAddress",
+        "type": "address"
+      },
+      {
+        "name": "tokenId",
+        "type": "uint256"
+      },
+      {
+        "name": "orderType",
+        "type": "uint8"
+      },
+      {
+        "name": "config",
+        "type": "OrderConfig"
+      },
+      {
+        "name": "signatureTime",
+        "type": "uint64"
+      },
+      {
+        "name": "expiration",
+        "type": "uint64"
+      },
+      {
+        "name": "nonce",
+        "type": "uint256"
+      },
+      {
+        "name": "priceRefs",
+        "type": "PriceRef[]"
+      }
+    ]
+  },
+  "primaryType": "Order",
+  "domain": {
+    "name": "V3UtilsRouter",
+    "version": "1",
+    "chainId": 42161,
+    "verifyingContract": "0x00000000000000000000000000000000000B0B00"
+  },
+  "message": {
+    "chainId": "-9223372036854775808",
+    "account": "0x0000000000000000000000000000000000a00001",
+    "nfpmAddress": "0x0000000000000000000000000000000000a00002",
+    "tokenId": "79228162514264337593543950336",
+    "orderType": 4,
+    "config": {
+      "rebalanceConfig": {
+        "rebalanceCondition": {
+          "type": 5,
+          "sqrtPriceX96": "-730750818665451459101842416358141509827966271487",
+          "timeBuffer": "18446744073709551615",
+          "tickOffsetCondition": {
+            "gteTickOffset": 1008,
+            "lteTickOffset": 1009
+          },
+          "priceOffsetCondition": {
+            "baseToken": 1010,
+            "gteOffsetSqrtPriceX96": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+            "lteOffsetSqrtPriceX96": "79228162514264337593543950336"
+          },
+          "tokenRatioCondition": {
+            "lteToken0RatioX64": "-9223372036854775808",
+            "gteToken0RatioX64": "9223372036854775808"
+          }
+        },
+        "rebalanceAction": {
+          "maxGasProportionX64": "18446744073709551615",
+          "swapSlippageX64": "9223372036854775807",
+          "liquiditySlippageX64": 1017,
+          "gteType": 18,
+          "tickOffsetGteAction": {
+            "tickLowerOffset": 1019,
+            "tickUpperOffset": 1020
+          },
+          "priceOffsetGteAction": {
+            "baseToken": 1021,
+            "lowerOffsetSqrtPriceX96": "1461501637330902918203684832716283019655932542975",
+            "upperOffsetSqrtPriceX96": 1023
+          },
+          "tokenRatioGteAction": {
+            "tickWidth": 1024,
+            "token0RatioX64": "-57896044618658097711785492504343953926634992332820282019728792003956564819968"
+          },
+          "lteType": 26,
+          "tickOffsetLteAction": {
+            "tickLowerOffset": 1027,
+            "tickUpperOffset": 1028
+          },
+          "priceOffsetLteAction": {
+            "baseToken": 1029,
+            "lowerOffsetSqrtPriceX96": 1030,
+            "upperOffsetSqrtPriceX96": 1031
+          },
+          "tokenRatioLteAction": {
+            "tickWidth": 1032,
+            "token0RatioX64": 1033
+          }
+        },
+        "compoundFees": true,
+        "recurring": true
+      },
+      "rangeOrderConfig": {
+        "condition": {
+          "zeroToOne": true
+        },
+        "action": {
+          "maxGasProportionX64": 1037,
+          "swapSlippageX64": 1038,
+          "withdrawSlippageX64": 1039
+        }
+      },
+      "autoCompoundConfig": {
+        "condition": {
+          "type": 40,
+          "feeBasedCondition": {
+            "minFeeEarnedUsdX64": "-1"
+          },
+          "timeBasedCondition": {
+            "intervalInSecond": "57896044618658097711785492504343953926634992332820282019728792003956564819967"
+          }
+        },
+        "action": {
+          "maxGasProportionX64": 1043,
+          "poolSlippageX64": 1044,
+          "swapSlippageX64": 1045
+        }
+      },
+      "autoExitConfig": {
+        "condition": {
+          "type": 46,
+          "sqrtPriceX96": 1047,
+          "timeBuffer": 1048,
+          "tickOffsetCondition": {
+            "gteTickOffset": 1049,
+            "lteTickOffset": 1050
+          },
+          "priceOffsetCondition": {
+            "baseToken": 1051,
+            "gteOffsetSqrtPriceX96": 1052,
+            "lteOffsetSqrtPriceX96": 1053
+          },
+          "tokenRatioCondition": {
+            "lteToken0RatioX64": 1054,
+            "gteToken0RatioX64": 1055
+          }
+        },
+        "action": {
+          "maxGasProportionX64": 1056,
+          "swapSlippageX64": 1057,
+          "liquiditySlippageX64": 1058,
+          "withdrawOnly": true,
+          "tokenOutAddress": "0x0000000000000000000000000000000000a0003c"
+        }
+      },
+      "autoHarvestConfig": {
+        "type": 61,
+        "condition": {
+          "type": 62,
+          "feeBasedCondition": {
+            "minFeeEarnedUsdX64": 1063
+          },
+          "timeBasedCondition": {
+            "intervalInSecond": 1064
+          }
+        },
+        "action": {
+          "maxGasProportionX64": 1065,
+          "swapSlippageX64": 1066,
+          "liquiditySlippageX64": 1067,
+          "keepAsPaid": true,
+          "tokenOutAddress": "0x0000000000000000000000000000000000a00045"
+        }
+      }
+    },
+    "signatureTime": 1070,
+    "expiration": 1071,
+    "nonce": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+    "priceRefs": []
+  },
+  "_expectedDigest": "0x25e408d6db631cf6cfe51c9a66639bb10157a83f706256f31f94938bf6e9e350"
+}

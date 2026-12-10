@@ -765,6 +765,37 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         assertEq(seq, 2);
     }
 
+    /// A staked rebalance whose order prices the emissions (AERO ref): they count as value in, are paid to the wallet
+    /// (AERO is not a pool token, so it is not re-deposited and not in the re-deposit base), and the run passes.
+    function test_auto_adjust_staked_emissionsValued() public {
+        uint256 r = _stakedA();
+        assertGt(_earned(GAUGE_A, staker, r), 0, "emissions accrued");
+        uint256 aero0 = _bal(AERO, staker);
+        bytes memory data = abi.encode(_balancedAdjust(r, POOL_A, TS_A));
+        OrderV6 memory plain = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
+        uint256 snap = vm.snapshotState();
+        uint256 valueInPlain = _adjustValueIn(r, data, plain);
+        vm.revertToState(snap);
+        uint256 valueInPriced = _adjustValueIn(r, data, _rewardRef(plain, NFPM));
+        assertGt(valueInPriced, valueInPlain, "the emissions are valued");
+        assertGt(_bal(AERO, staker), aero0, "the emissions reach the wallet");
+    }
+
+    /// @dev Runs a rebalance under `o` and returns the guard's `valueIn` (from `ValueChecked`).
+    function _adjustValueIn(uint256 tokenId, bytes memory data, OrderV6 memory o) internal returns (uint256) {
+        (bytes memory order, bytes memory sig) = _signV6(router, stakerKey, o);
+        vm.recordLogs();
+        _autoWith(staker, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics[0] == keccak256("ValueChecked(address,bytes32,uint256,uint256)")) {
+                (uint256 valueIn,) = abi.decode(logs[i].data, (uint256, uint256));
+                return valueIn;
+            }
+        }
+        revert("no ValueChecked");
+    }
+
     function test_auto_exit_staked_toWallet() public {
         uint256 tokenId = _stakedA();
         DecreaseAndSwapParams memory p;
