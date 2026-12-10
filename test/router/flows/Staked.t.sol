@@ -182,14 +182,17 @@ contract StakedTest is AeroFarmBase {
         _assertRouterClean(_flowTokens());
     }
 
-    /// @dev Controller decision 4: a partial withdraw would restake into a killed gauge, so it reverts clearly.
-    function test_decrease_partial_staked_deadGauge_reverts() public {
+    /// @dev A killed gauge takes no restake: what remains of a partial withdraw goes to the wallet instead of
+    /// blocking the flow.
+    function test_decrease_partial_staked_deadGauge_restOfPositionToWallet() public {
         uint256 tokenId = _stakedA();
         uint128 l0 = _liq(tokenId);
         _killGauge(GAUGE_A);
-        vm.expectRevert(IRouterErrors.GaugeNotLive.selector);
         this.decreaseAs(staker, tokenId, l0 / 3);
-        _assertStaked(GAUGE_A, staker, tokenId);
+        assertEq(_liq(tokenId), l0 - l0 / 3, "rest of the liquidity");
+        assertEq(IERC721(NFPM).ownerOf(tokenId), staker, "NFT in the wallet");
+        assertFalse(ITestGauge(GAUGE_A).stakedContains(staker, tokenId), "unstaked");
+        _assertRouterClean(_flowTokens());
     }
 
     // ------------------------------------------------------------------ adjustRange
@@ -210,13 +213,16 @@ contract StakedTest is AeroFarmBase {
         _assertRouterClean(_flowTokens());
     }
 
-    function test_adjustRange_staked_deadGauge_reverts() public {
+    function test_adjustRange_staked_deadGauge_newNftToWallet() public {
         uint256 tokenId = _stakedA();
         AdjustRangeParams memory p = _adjustParams(tokenId, POOL_A, TS_A);
         _killGauge(GAUGE_A);
         vm.prank(staker);
-        vm.expectRevert(IRouterErrors.GaugeNotLive.selector);
-        router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
+        bytes memory ret = router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
+        (uint256 newId,) = abi.decode(ret, (uint256, uint128));
+        assertEq(IERC721(NFPM).ownerOf(newId), staker, "new NFT in the wallet");
+        assertEq(IERC721(NFPM).ownerOf(tokenId), staker, "old NFT in the wallet");
+        _assertRouterClean(_flowTokens());
     }
 
     // ------------------------------------------------------------------ compound
@@ -284,6 +290,22 @@ contract StakedTest is AeroFarmBase {
         _assertStaked(GAUGE_A, staker, tokenId);
         assertEq(_bal(AERO, routerFeeTaker), fee, "performance fee on the reward");
         assertEq(_bal(AERO, staker) - a0, claimed - fee, "net reward to the user");
+        _assertRouterClean(_flowTokens());
+    }
+
+    function test_compound_staked_deadGauge_toWallet() public {
+        uint256 tokenId = _stakedA();
+        uint256 net = _earned(GAUGE_A, staker, tokenId);
+        net -= _fee(net, PERF_FEE_X64);
+        SwapParams[] memory swaps = new SwapParams[](2);
+        swaps[0] = _mockStep(AERO, net / 3, WETH, 0.0003 ether);
+        swaps[1] = _mockStep(AERO, net / 3, USDC_BASE, 1e6);
+        uint128 l0 = _liq(tokenId);
+        _killGauge(GAUGE_A);
+        uint128 added = _compound(staker, _compoundParams(tokenId, swaps));
+        assertGt(added, 0, "added");
+        assertEq(_liq(tokenId), l0 + added, "liquidity");
+        assertEq(IERC721(NFPM).ownerOf(tokenId), staker, "NFT in the wallet");
         _assertRouterClean(_flowTokens());
     }
 

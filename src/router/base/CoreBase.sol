@@ -453,16 +453,22 @@ abstract contract CoreBase is IRouterErrors {
     }
 
     /// @dev Returns the router-held position where `_take` found it: restaked for `account` through the farm when
-    /// `staked` (`FarmUnsupported()` if the NFPM has no farm; the farm checks its pool is still live), else to
-    /// `account`'s wallet.
+    /// `staked` (`FarmUnsupported()` if the NFPM has no farm), else to `account`'s wallet. A farm whose gauge was
+    /// killed (`GaugeNotLive()`) takes no stake, so the position goes to the wallet rather than blocking every flow
+    /// on it; any other stake failure reverts.
     function _putBack(address nfpm, uint256 tokenId, address account, bool staked) internal {
         if (staked) {
             address farm = _farm(nfpm);
             if (farm == address(0)) revert FarmUnsupported();
-            _delegate(farm, abi.encodeCall(IFarm.stake, (nfpm, tokenId, account)));
-        } else {
-            IERC721(nfpm).transferFrom(address(this), account, tokenId);
+            (bool ok, bytes memory ret) = farm.delegatecall(abi.encodeCall(IFarm.stake, (nfpm, tokenId, account)));
+            if (ok) return;
+            if (ret.length != 4 || bytes4(ret) != GaugeNotLive.selector) {
+                assembly {
+                    revert(add(ret, 32), mload(ret))
+                }
+            }
         }
+        IERC721(nfpm).transferFrom(address(this), account, tokenId);
     }
 
     // ---------------------------------------------------------------- private helpers

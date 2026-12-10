@@ -302,6 +302,11 @@ All flows follow the pipeline in §6.6. Every flow except mint uses take, act, p
 | `compound` | **trading fees** (collect, swap, increase) | **farm rewards** (claim, fee, swap and add; PR #64 compound); plus trading fees if `earnsTradingFees`. Unstaked and restaked only when there is something to add: a restake restarts the gauge's penalty window (Aero `depositBlock`), so empty runs would keep forfeiting the claims |
 | `harvest` (user and bot) | **trading fees** (collect, `PERFORMANCE_FEE`, swap to `destToken`) | **farm rewards** (claim, `PERFORMANCE_FEE`, optional swap); position stays staked |
 
+- **A killed gauge takes no restake** (2026-12-10, user decision, replacing "a partial withdraw from a killed gauge
+  reverts"): when a flow would restake a position (or the new NFT of a rebalance) and the farm answers
+  `GaugeNotLive()`, the position goes to the wallet instead, so adjustRange, compound, a partial decreaseAndSwap,
+  swapAndIncrease and automated rebalances keep working. Any other stake failure still reverts. A fresh
+  `swapAndMint` with `stake` still checks the gauge first and reverts.
 - **Harvest is a user entry point too** (2026‑11‑19, user decision: rewards are fee-collectible for Krystal).
   This replaces PR #64's "no fee on harvest", where users claimed on the gauge directly.
   - `harvest(HarvestParams)` claims a staked position's farm rewards, or collects an unstaked position's trading
