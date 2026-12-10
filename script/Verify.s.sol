@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import "@openzeppelin/contracts/utils/Strings.sol";
 import "./Common.s.sol";
+import {builtInObservationTarget} from "./V3UtilsRouter.s.sol";
 
 contract VerifyV3UtilsScript is CommonScript {
     function run() external view {
@@ -103,8 +104,8 @@ contract VerifyV3AutomationScript is CommonScript {
 /// V3ROUTER_DEPLOYED (`Name:address,Name:address`, read from the deploy broadcast) and this prints one
 /// `forge verify-contract` per entry. Constructor args: AeroGaugeFarm (AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN,
 /// AERO_COMPOUND_ENABLED, as deployed), OrderValidator and PriceGuard (the script's constants), and the uni, aerodrome
-/// and ramses adapters (OBSERVATION_TARGET, as deployed; the chain's table value when the env is unset is NOT assumed,
-/// so set it for those entries), and the ramses adapter's RAMSES_VOTER.
+/// and ramses adapters (the deploy script's per-chain table, else OBSERVATION_TARGET as deployed), and the ramses
+/// adapter's RAMSES_VOTER.
 contract VerifyV3UtilsRouterScript is CommonScript {
     function run() external view {
         string[] memory entries = vm.split(vm.envString("V3ROUTER_DEPLOYED"), ",");
@@ -177,13 +178,18 @@ contract VerifyV3UtilsRouterScript is CommonScript {
         } else if (h == keccak256("PriceGuard")) {
             args = abi.encode(int24(200));
         } else if (h == keccak256("UniV3Adapter") || h == keccak256("AerodromeAdapter")) {
-            args = abi.encode(uint16(vm.envUint("OBSERVATION_TARGET")));
+            args = abi.encode(_observationTarget());
         } else if (h == keccak256("RamsesV3Adapter")) {
-            args = abi.encode(uint16(vm.envUint("OBSERVATION_TARGET")), vm.envAddress("RAMSES_VOTER"));
+            args = abi.encode(_observationTarget(), vm.envAddress("RAMSES_VOTER"));
         } else {
             return "";
         }
         return string.concat(" --constructor-args ", vm.toString(args));
+    }
+
+    function _observationTarget() internal view returns (uint16) {
+        uint16 builtIn = builtInObservationTarget(block.chainid);
+        return builtIn != 0 ? builtIn : uint16(vm.envUint("OBSERVATION_TARGET"));
     }
 
     function test() external {}

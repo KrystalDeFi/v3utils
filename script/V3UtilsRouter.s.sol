@@ -30,6 +30,15 @@ import {AutoAction} from "../src/router/RouterTypes.sol";
 /// (only with a `ramses` NFPM: the voter its NFPM claims gauge rewards through, 0 for none), and optionally
 /// AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
 /// is registered on every `aerodrome` NFPM).
+/// @dev The built-in observation targets: ceil(1.25 x 60 s / block time), block time floored at 1 s (see
+/// `V3UtilsRouterScript._observationTarget`). 0 for a chain outside the table.
+function builtInObservationTarget(uint256 chainId) pure returns (uint16) {
+    if (chainId == 1) return 8;
+    if (chainId == 10 || chainId == 137 || chainId == 8453) return 40;
+    if (chainId == 56 || chainId == 42161) return 75;
+    return 0;
+}
+
 contract V3UtilsRouterScript is Script {
     struct Deployment {
         V3UtilsRouter router;
@@ -174,10 +183,8 @@ contract V3UtilsRouterScript is Script {
     /// from OBSERVATION_TARGET (must be set, 1..100: each new slot costs about 22k gas, paid by the first mint or
     /// warming run, and 100 slots stay far under the 2^24 per-transaction gas cap of EIP-7825).
     function _observationTarget() internal view returns (uint16) {
-        uint256 id = block.chainid;
-        if (id == 1) return 8;
-        if (id == 10 || id == 137 || id == 8453) return 40;
-        if (id == 56 || id == 42161) return 75;
+        uint16 builtIn = builtInObservationTarget(block.chainid);
+        if (builtIn != 0) return builtIn;
         uint256 t = vm.envUint("OBSERVATION_TARGET"); // reverts when unset
         require(t >= 1 && t <= 100, "OBSERVATION_TARGET must be 1..100");
         return uint16(t);
