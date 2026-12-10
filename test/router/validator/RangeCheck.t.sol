@@ -49,12 +49,17 @@ contract RangeCheckTest is Test {
         );
     }
 
+    /// @dev A ratio action with token0 ratio 0.5: the range is centred on the tick.
     function _ratio(uint32 w, int24 tick, int24 s, int24 lo, int24 hi) internal view returns (bool) {
+        return _ratioAt(w, int256(1 << 63), tick, s, lo, hi);
+    }
+
+    function _ratioAt(uint32 w, int256 ratioX64, int24 tick, int24 s, int24 lo, int24 hi) internal view returns (bool) {
         return h.matches(
             OrderV6Enums.ACTION_RATIO,
             TickOffsetAction(0, 0),
             PriceOffsetAction(0, 0, 0),
-            TokenRatioAction(w, 0),
+            TokenRatioAction(w, ratioX64),
             0,
             tick,
             s,
@@ -309,5 +314,42 @@ contract RangeCheckTest is Test {
         assertFalse(_ratio(6000, maxU - 120, s, maxU - 6120, maxU), "wider than base + s");
         // a narrow range that does not touch a bound is refused
         assertFalse(_ratio(6000, 1000, s, 600, 1200), "narrow, unclamped");
+    }
+
+    // ---------- one-sided ranges (the signed shape puts the whole range above or below the price)
+
+    /// TICK with no upper offset at an aligned tick: the backend's range ends at the tick, all token1.
+    function test_tick_oneSidedBelow_accepted() public view {
+        assertTrue(_tick(600, 0, 1200, 60, 600, 1200), "as derived");
+        assertTrue(_tick(600, 0, 1200, 60, 540, 1140), "shifted away by a spacing");
+        assertTrue(_tick(600, 0, 1200, 60, 660, 1260), "shifted onto the price");
+        assertFalse(_tick(600, 0, 1200, 60, 0, 600), "a width away");
+    }
+
+    /// RATIO above 1 (all token0, range above the price) and below 0 (all token1, range below).
+    function test_ratio_oneSided_accepted() public view {
+        int256 r150 = int256(3 << 63); // 1.5
+        assertTrue(_ratioAt(1200, r150, 0, 60, 600, 1800), "above, as derived");
+        assertTrue(_ratioAt(1200, r150, 0, 60, 660, 1860), "above, shifted away");
+        assertTrue(_ratioAt(1200, r150, 0, 60, 540, 1740), "above, shifted toward");
+        assertFalse(_ratioAt(1200, r150, 0, 60, 1800, 3000), "above, a width away");
+        assertFalse(_ratioAt(1200, r150, 0, 60, -600, 600), "centred instead of above");
+
+        int256 rNeg = -int256(1 << 63); // -0.5
+        assertTrue(_ratioAt(1200, rNeg, 0, 60, -1800, -600), "below, as derived");
+        assertFalse(_ratioAt(1200, rNeg, 0, 60, -600, 600), "centred instead of below");
+
+        assertTrue(_ratioAt(1200, 0, 1200, 60, 0, 1200), "ratio 0 at an aligned tick: ends at the tick");
+    }
+
+    /// A two-sided expected range still needs the tick inside the new one.
+    function test_ratio_twoSided_stillContainsTick() public view {
+        assertFalse(_ratio(1200, 0, 60, 60, 1260), "overlaps but misses the tick");
+        assertTrue(_ratio(1200, 0, 60, -540, 660));
+    }
+
+    function test_ratio_extremeRatio_noOverflow() public view {
+        assertFalse(_ratioAt(1200, type(int256).max, 0, 60, 600, 1800));
+        assertFalse(_ratioAt(1200, type(int256).min, 0, 60, -1800, -600));
     }
 }

@@ -243,9 +243,13 @@ bounds to `t`. It requires (user decision, 2026-11-25: the tolerance scales with
 
 - **Shape as signed.** TICK and RATIO: `hi - lo` equals the signed width after outward rounding (exact). PRICE: the
   width recomputed from the on-chain price, within one `tickSpacing` per side.
-- **The current tick is inside the new range** (`lo <= t < hi`). The range may sit anywhere around `t` as long as it
-  still covers it; it only reverts if the price has left the new range before the tx lands, which would mint an
-  out-of-range position anyway.
+- **Placed as signed.** The new range overlaps the expected one (derived at `t` as above, rounded outward and
+  clamped). When the expected range covers `t`, the new one must cover it too (`lo <= t < hi`): it may sit anywhere
+  around `t`, and only reverts if the price has left the new range before the tx lands.
+- **One-sided ranges are allowed** (2026-12-10, user decision: it is the user's intention). A signed shape can put
+  the whole range above or below the price (TICK with a zero upper offset at an aligned tick, RATIO with
+  `token0Ratio <= 0` or `>= 1`); the new range then only has to overlap the expected one, so it may be off by up to
+  its width either way. RATIO is anchored by the signed ratio (it used to be checked for width only).
 
 Gte vs lte: the validator accepts either action — the backend picks one from the trigger direction, which is
 off-chain (and for base-1 price conditions is flipped relative to the user's wording), and accepting either loses
