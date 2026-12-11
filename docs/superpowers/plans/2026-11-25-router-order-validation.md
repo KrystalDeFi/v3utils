@@ -1,5 +1,9 @@
 # Router Order Validation Implementation Plan
 
+> **Historical: the plan as written, not the code as built.** It is not updated after implementation; later
+> review fixes changed parts of it. For what was built and how to deploy it, use the spec's as-built section
+> (`docs/superpowers/specs/2026-11-25-router-order-validation-design.md`), the deploy script and `sample.env`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `executeAutomation` only runs what the account signed: v6 orders (expiry, nonce, enums), an on-chain

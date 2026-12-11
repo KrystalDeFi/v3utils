@@ -1,5 +1,12 @@
 # Router Price Enforcement Implementation Plan
 
+> **Historical: the plan as written, not the code as built.** It is not updated after implementation; later
+> review fixes changed parts of it. For what was built and how to deploy it, use the spec's as-built section
+> (`docs/superpowers/specs/2026-11-30-router-price-enforcement-design.md`), the deploy script and `sample.env`.
+> Superseded here: `PriceGuard` has no `maxSlippageX64` (it is `PriceGuard(200)`; the signed slippage is
+> enforced uncapped since 2026-12-09); observation targets are 75 on BSC, Arbitrum and HyperEVM
+> (`OBSERVATION_TARGET` 1..100 elsewhere); growth adds at most 20 slots per call.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** An automated run can only lose the user up to their signed slippage, valued at 60 s pool TWAPs; pools grow
