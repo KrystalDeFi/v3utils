@@ -268,6 +268,12 @@ bounds to `t`. It requires (user decision, 2026-11-25: the tolerance scales with
 
 - **Shape as signed.** TICK and RATIO: `hi - lo` equals the signed width after outward rounding (exact). PRICE: the
   width recomputed from the on-chain price, within one `tickSpacing` per side.
+  *As built 2026-12-11 (lp-auto-txn parity, user approved):* PRICE offsets are absolute price amounts, so the width in
+  ticks moves with the price, and the backend sizes the range at its trigger block's price. With the width pinned to
+  the execution price, a ±30% range on a spacing-1 pool reverted `RangeMismatch` after a 0.05% move (±10% at
+  spacing 10 after 1%). The width may now be anything between the widths expected at the current price moved 5% down
+  and up (the width is monotonic in the price), plus one spacing per side. 5% is about twice the 200-tick spot gate,
+  for the backend's trigger-to-execution lag. Placement is still checked at the current price.
 - **Placed as signed.** The new range overlaps the expected one (derived at `t` as above, rounded outward and
   clamped). When the expected range covers `t`, the new one must cover it too (`lo <= t < hi`): it may sit anywhere
   around `t`, and only reverts if the price has left the new range before the tx lands.

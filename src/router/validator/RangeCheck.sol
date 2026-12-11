@@ -14,6 +14,11 @@ import {OrderV6Enums, TickOffsetAction, PriceOffsetAction, TokenRatioAction} fro
 library RangeCheck {
     int256 private constant MIN_TICK = -887272;
     int256 private constant MAX_TICK = 887272;
+    /// @dev How far the price may have moved since the backend computed a PRICE action's range: 5%, as the sqrt-price
+    /// factors sqrt(1.05) and sqrt(0.95) in parts per million (rounded outward). Twice the router's 200-tick spot gate,
+    /// for the backend's lag from trigger to execution (2026-12-11, lp-auto-txn parity).
+    uint256 private constant SQRT_UP_PPM = 1024696;
+    uint256 private constant SQRT_DOWN_PPM = 974679;
 
     function matches(
         uint8 actionType,
@@ -46,9 +51,7 @@ library RangeCheck {
             // The expected range already carries its own clamp to [minU, maxU]; a range that merely touches a
             // bound is not exempt from the width rule.
             (loE, hiE) = _expectedPriceRange(p, sqrtPriceX96, s, minU, maxU);
-            int256 diff = (int256(hi) - int256(lo)) - (hiE - loE);
-            if (diff < 0) diff = -diff;
-            if (diff > 2 * s) return false;
+            if (!_priceWidthOk(p, sqrtPriceX96, s, minU, maxU, int256(hi) - int256(lo), hiE - loE)) return false;
         } else {
             return false;
         }
@@ -142,9 +145,44 @@ library RangeCheck {
         return width < base;
     }
 
+    /// @dev A PRICE action's offsets are absolute price amounts, so its width in ticks changes with the price, and the
+    /// backend sized the range at its trigger block's price, not this one. The width may be anything between the
+    /// widths expected at the current price moved 5% down and up (the width is monotonic in the price),
+    /// plus one spacing per side for rounding. With no drift this is the expected width within 2 spacings.
+    function _priceWidthOk(
+        PriceOffsetAction memory a,
+        uint160 sqrtPriceX96,
+        int256 s,
+        int256 minU,
+        int256 maxU,
+        int256 width,
+        int256 expected
+    ) private pure returns (bool) {
+        int256 wMin = expected;
+        int256 wMax = expected;
+        if (sqrtPriceX96 != 0) {
+            int256 up = _widthAt(a, uint256(sqrtPriceX96) * SQRT_UP_PPM / 1e6, s, minU, maxU);
+            int256 down = _widthAt(a, uint256(sqrtPriceX96) * SQRT_DOWN_PPM / 1e6, s, minU, maxU);
+            if (up < wMin) wMin = up;
+            if (down < wMin) wMin = down;
+            if (up > wMax) wMax = up;
+            if (down > wMax) wMax = down;
+        }
+        return width >= wMin - 2 * s && width <= wMax + 2 * s;
+    }
+
+    function _widthAt(PriceOffsetAction memory a, uint256 sqrtPrice, int256 s, int256 minU, int256 maxU)
+        private
+        pure
+        returns (int256)
+    {
+        (int256 l, int256 h) = _expectedPriceRange(a, sqrtPrice, s, minU, maxU);
+        return h - l;
+    }
+
     /// @dev The backend range for a PRICE action: sqrt(p^2 - lo^2) and sqrt(p^2 + hi^2) in token-0-per-base terms,
     /// converted to ticks, reversed for baseToken 1, rounded outward to spacing and clamped to [minU, maxU].
-    function _expectedPriceRange(PriceOffsetAction memory a, uint160 sqrtPriceX96, int256 s, int256 minU, int256 maxU)
+    function _expectedPriceRange(PriceOffsetAction memory a, uint256 sqrtPriceX96, int256 s, int256 minU, int256 maxU)
         private
         pure
         returns (int256 loE, int256 hiE)

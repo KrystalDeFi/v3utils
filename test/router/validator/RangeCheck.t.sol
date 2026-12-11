@@ -4,6 +4,7 @@ pragma abicoder v2;
 
 import "forge-std/Test.sol";
 import {TickMath} from "v3-core/libraries/TickMath.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {RangeCheck} from "../../../src/router/validator/RangeCheck.sol";
 import {
     OrderV6Enums,
@@ -154,14 +155,81 @@ contract RangeCheckTest is Test {
         assertFalse(_tick(6000, 6000, minU + 100, s, minU, minU + 12000 + 2 * s));
     }
 
+    // ---- PRICE action under price drift (2026-12-11). The backend computes the range from its trigger block's price;
+    // the router checks it at the execution price. A price offset is absolute, so the width in ticks moves with the
+    // price: any width between the ones expected at the current price -5% and +5% is accepted.
+
+    /// Port of lp-auto-txn `getNewTicks` for a PRICE action (service/executor/util.go), exact integer math.
+    function _goPrice(uint32 base, uint160 lowOff, uint160 upOff, uint160 sp, int24 s)
+        internal
+        pure
+        returns (int24 lo, int24 hi)
+    {
+        uint256 p = base == 1 ? (uint256(1) << 192) / sp : sp;
+        uint256 p2 = p * p;
+        int256 tl = TickMath.getTickAtSqrtRatio(uint160(Math.sqrt(p2 - uint256(lowOff) * lowOff)));
+        int256 th = TickMath.getTickAtSqrtRatio(uint160(Math.sqrt(p2 + uint256(upOff) * upOff)));
+        if (base == 1) (tl, th) = (-th, -tl);
+        int256 r = (tl / s) * s;
+        if (r > tl) r -= s;
+        lo = int24(r);
+        r = (th / s) * s;
+        if (r < th) r += s;
+        hi = int24(r);
+    }
+
+    /// sqrtPrice of a price moved by `bps` basis points (signed).
+    function _moved(uint160 sp, int256 bps) internal pure returns (uint160) {
+        return uint160(Math.sqrt(uint256(sp) * uint256(sp) / 10000 * uint256(10000 + bps)));
+    }
+
+    /// Offsets as a share of the price (bps), sqrt-encoded as the order signs them.
+    function _off(uint160 sp, uint32 base, uint256 bps) internal pure returns (uint160) {
+        uint256 p = base == 1 ? (uint256(1) << 192) / sp : sp;
+        return uint160(Math.sqrt(p * p / 10000 * bps));
+    }
+
+    function _driftOk(uint32 base, uint256 lowBps, uint256 upBps, int24 s, int256 driftBps) internal view returns (bool) {
+        uint160 trigger = TickMath.getSqrtRatioAtTick(-197003);
+        uint160 lowOff = _off(trigger, base, lowBps);
+        uint160 upOff = _off(trigger, base, upBps);
+        (int24 lo, int24 hi) = _goPrice(base, lowOff, upOff, trigger, s);
+        uint160 now_ = _moved(trigger, driftBps);
+        return _price(base, lowOff, upOff, now_, TickMath.getTickAtSqrtRatio(now_), s, lo, hi);
+    }
+
+    function test_price_backendRangeAcceptedAfterDrift() public view {
+        int24[3] memory ss = [int24(1), 10, 60];
+        uint256[3] memory offs = [uint256(500), 1000, 3000];
+        int16[6] memory drifts = [int16(-400), -200, -50, 50, 200, 400];
+        for (uint256 i; i < ss.length; i++) {
+            for (uint256 j; j < offs.length; j++) {
+                for (uint256 k; k < drifts.length; k++) {
+                    for (uint32 b; b < 2; b++) {
+                        assertTrue(_driftOk(b, offs[j], offs[j] * 2, ss[i], drifts[k]), "drift within 5% accepted");
+                    }
+                }
+            }
+        }
+    }
+
+    function test_price_backendRangeRefusedBeyondBand() public view {
+        // +-30% range from a trigger price 15% away: still holds the tick, but its width is outside the band
+        assertFalse(_driftOk(0, 3000, 3000, 1, 1500), "15% up");
+        assertFalse(_driftOk(0, 3000, 3000, 1, -1500), "15% down");
+        assertFalse(_driftOk(1, 3000, 3000, 1, 1500), "base 1, 15% up");
+    }
+
     // Vectors from the backend's CalculateRebalanceActionOutput (lp-auto-txn/service/executor/util.go),
     // run in a scratch Go module. (sqrtPriceX96, baseToken, lowerOffset, upperOffset, s) -> (lower, upper).
     function _vec(uint32 base, uint160 lowOff, uint160 upOff, uint160 sp, int24 s, int24 lo, int24 hi) internal view {
         int24 tick = TickMath.getTickAtSqrtRatio(sp);
         assertTrue(tick >= lo && tick < hi, "backend range contains the pool tick");
         assertTrue(_price(base, lowOff, upOff, sp, tick, s, lo, hi), "vector range");
-        assertFalse(_price(base, lowOff, upOff, sp, tick, s, lo, hi + 3 * s), "vector range + 3s");
-        assertFalse(_price(base, lowOff, upOff, sp, tick, s, lo - 3 * s, hi), "vector range lo - 3s");
+        // the width may move with a 5% price drift (a few % of it here), not by a fifth
+        int24 w = ((hi - lo) / 5 / s + 1) * s;
+        assertFalse(_price(base, lowOff, upOff, sp, tick, s, lo, hi + w), "vector range + width/5");
+        assertFalse(_price(base, lowOff, upOff, sp, tick, s, lo - w, hi), "vector range lo - width/5");
     }
 
     function test_price_matchesBackendVectors() public view {
@@ -223,8 +291,9 @@ contract RangeCheckTest is Test {
         assertTrue(_price(0, big, 1, pMin, TickMath.MIN_TICK, 1, TickMath.MIN_TICK, TickMath.MIN_TICK + 1), "min");
         assertFalse(_price(0, big, 1, pMin, TickMath.MIN_TICK, 1, TickMath.MIN_TICK, TickMath.MIN_TICK + 5), "min wide");
         assertTrue(_price(0, 1, big, pMax, TickMath.MAX_TICK - 1, 1, TickMath.MAX_TICK - 1, TickMath.MAX_TICK), "max");
+        // 5% below pMax the expected range starts ~500 ticks lower, so the band reaches that far, not further
         assertFalse(
-            _price(0, 1, big, pMax, TickMath.MAX_TICK - 1, 1, TickMath.MAX_TICK - 5, TickMath.MAX_TICK), "max wide"
+            _price(0, 1, big, pMax, TickMath.MAX_TICK - 1, 1, TickMath.MAX_TICK - 2000, TickMath.MAX_TICK), "max wide"
         );
     }
 
@@ -264,7 +333,7 @@ contract RangeCheckTest is Test {
         int24 tick = TickMath.getTickAtSqrtRatio(sp);
         // lowOff == p, so the lower tick is MIN_TICK: expected range starts at minU
         assertTrue(_price(0, sp, sp / 4, sp, tick, 60, minU, minU + 1260), "clamped low accepted");
-        assertFalse(_price(0, sp, sp / 4, sp, tick, 60, minU, minU + 1560), "too wide");
+        assertFalse(_price(0, sp, sp / 4, sp, tick, 60, minU, minU + 2460), "too wide");
     }
 
     function test_price_clampedHighAccepted() public view {
