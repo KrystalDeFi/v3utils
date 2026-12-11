@@ -359,6 +359,48 @@ contract StakedTest is AeroFarmBase {
         _assertRouterClean(_flowTokens());
     }
 
+    uint64 internal constant GAS_FEE_X64 = 368934881474191032; // 2%
+
+    /// A staked position's earnings are its farm rewards: GAS_FEE is taken on them too (after PERFORMANCE_FEE, both
+    /// on what the farm paid), or a farm that pays no trading fees could never be charged gas.
+    function test_harvest_staked_gasFeeOnRewards() public {
+        uint256 tokenId = _stakedA();
+        uint256 claimed = _earned(GAUGE_A, staker, tokenId);
+        assertGt(claimed, 0, "no emissions accrued");
+        uint256 fees = _fee(claimed, PERF_FEE_X64) + _fee(claimed, GAS_FEE_X64);
+        uint256 a0 = _bal(AERO, staker);
+        HarvestParams memory p = _harvestParams(tokenId, AERO, _noSwaps());
+        p.gasFeeX64 = GAS_FEE_X64;
+
+        uint256 amountOut = _harvest(staker, p);
+
+        assertEq(amountOut, claimed - fees, "amountOut net of both fees");
+        assertEq(_bal(AERO, staker) - a0, claimed - fees, "net reward to the user");
+        assertEq(_bal(AERO, routerFeeTaker), fees, "performance + gas fee");
+        _assertStaked(GAUGE_A, staker, tokenId);
+        _assertRouterClean(_flowTokens());
+    }
+
+    function test_compound_staked_gasFeeOnRewards() public {
+        uint256 tokenId = _stakedA();
+        uint256 claimed = _earned(GAUGE_A, staker, tokenId);
+        uint256 fees = _fee(claimed, PERF_FEE_X64) + _fee(claimed, GAS_FEE_X64);
+        uint256 net = claimed - fees;
+        SwapParams[] memory swaps = new SwapParams[](2);
+        swaps[0] = _mockStep(AERO, net / 3, WETH, 0.0003 ether);
+        swaps[1] = _mockStep(AERO, net / 3, USDC_BASE, 1e6);
+        CompoundParams memory p = _compoundParams(tokenId, swaps);
+        p.gasFeeX64 = GAS_FEE_X64;
+
+        uint128 added = _compound(staker, p);
+
+        assertGt(added, 0, "added");
+        assertEq(_bal(AERO, routerFeeTaker), fees, "performance + gas fee on the reward");
+        assertEq(_bal(AERO, address(swapper)), 2 * (net / 3), "swap inputs come from the net reward");
+        _assertStaked(GAUGE_A, staker, tokenId);
+        _assertRouterClean(_flowTokens());
+    }
+
     function test_harvest_staked_swapToDestToken() public {
         uint256 tokenId = _stakedA();
         uint256 net = _earned(GAUGE_A, staker, tokenId);
@@ -835,7 +877,12 @@ contract StakedInPlaceTest is UniV3FlowBase {
 
     function test_harvest_inPlaceFarm_cannotClaim_reverts() public {
         HarvestParams memory p = HarvestParams({
-            nfpm: NFPM, tokenId: tokenId, swaps: new SwapParams[](0), destToken: WETH, performanceFeeX64: 0
+            nfpm: NFPM,
+            tokenId: tokenId,
+            swaps: new SwapParams[](0),
+            destToken: WETH,
+            performanceFeeX64: 0,
+            gasFeeX64: 0
         });
         vm.prank(alice);
         vm.expectRevert(IRouterErrors.FarmUnsupported.selector);

@@ -227,9 +227,10 @@ abstract contract CoreBase is IRouterErrors {
         if (feeX64 > RouterStorage.layout().maxFeeX64[uint8(t)]) revert TooMuchFee();
     }
 
-    /// @dev Takes PERFORMANCE_FEE (`feeX64`) on `amount` of a farm's `reward` the call received, tagged with the
-    /// position, and returns the fee. The cap is checked even when `amount` is 0, so an over-cap fee reverts
-    /// `TooMuchFee()` whether or not rewards accrued; nothing is transferred or emitted for a zero amount.
+    /// @dev Takes PERFORMANCE_FEE (`performanceFeeX64`), then GAS_FEE (`gasFeeX64`), each on `amount` of a farm's
+    /// `reward` the call received, tagged with the position, and returns the two fees summed. The caps are checked even
+    /// when `amount` is 0, so an over-cap fee reverts `TooMuchFee()` whether or not rewards accrued; nothing is
+    /// transferred or emitted for a zero amount or a zero fee.
     function _chargeReward(
         Ledger memory l,
         address nfpm,
@@ -237,15 +238,18 @@ abstract contract CoreBase is IRouterErrors {
         address account,
         address reward,
         uint256 amount,
-        uint64 feeX64
+        uint64 performanceFeeX64,
+        uint64 gasFeeX64
     ) internal returns (uint256 fee) {
-        _checkFeeCap(feeX64, FeeType.PERFORMANCE_FEE);
+        _checkFeeCap(performanceFeeX64, FeeType.PERFORMANCE_FEE);
+        _checkFeeCap(gasFeeX64, FeeType.GAS_FEE);
         if (amount == 0) return 0;
         address[] memory tokens = new address[](1);
         uint256[] memory amounts = new uint256[](1);
         tokens[0] = reward;
         amounts[0] = amount;
-        fee = _takeFees(l, nfpm, tokenId, account, tokens, amounts, feeX64, FeeType.PERFORMANCE_FEE)[0];
+        fee = _takeFees(l, nfpm, tokenId, account, tokens, amounts, performanceFeeX64, FeeType.PERFORMANCE_FEE)[0]
+            + _takeFees(l, nfpm, tokenId, account, tokens, amounts, gasFeeX64, FeeType.GAS_FEE)[0];
     }
 
     /// @dev Emits `TakeFees` for a `_chargeFees` payload; nothing for an empty one (`feeX64 == 0`).
@@ -418,12 +422,12 @@ abstract contract CoreBase is IRouterErrors {
     }
 
     /// @dev `_bring`, and when it unstakes, takes PERFORMANCE_FEE (`feeX64`) on the `reward` the unstake paid the call
-    /// (its ledger delta across `_bring`; Aero's `withdrawFrom` pays the stake's emissions to the router when the
-    /// account granted `approveForClaim`), via `_chargeReward`. The fee cap is checked on every call, wallet positions
-    /// included, so an over-cap `feeX64` always reverts `TooMuchFee()`. Without `approveForClaim` the gauge pays the
-    /// emissions straight to the account, so there is nothing here to charge. When `reward` is also a pool token, the
-    /// net emissions stay in the flow as that pool token (swapped, added or withdrawn with the rest) rather than being
-    /// paid out on their own.
+    /// (its ledger delta across `_bring`, returned as `paid`; Aero's `withdrawFrom` pays the stake's emissions to the
+    /// router when the account granted `approveForClaim`), via `_chargeReward`. The fee cap is checked on every call,
+    /// wallet positions included, so an over-cap `feeX64` always reverts `TooMuchFee()`. Without `approveForClaim` the
+    /// gauge pays the emissions straight to the account, so there is nothing here to charge. When `reward` is also a
+    /// pool token, the net emissions stay in the flow as that pool token (swapped, added or withdrawn with the rest)
+    /// rather than being paid out on their own.
     function _bringCharged(
         Ledger memory l,
         address nfpm,
@@ -432,12 +436,16 @@ abstract contract CoreBase is IRouterErrors {
         address farm,
         address reward,
         uint64 feeX64
-    ) internal {
+    ) internal returns (uint256 paid) {
         _checkFeeCap(feeX64, FeeType.PERFORMANCE_FEE);
-        if (farm == address(0)) return _bring(nfpm, tokenId, account, farm);
+        if (farm == address(0)) {
+            _bring(nfpm, tokenId, account, farm);
+            return 0;
+        }
         uint256 before = _held(l, reward);
         _bring(nfpm, tokenId, account, farm);
-        _chargeReward(l, nfpm, tokenId, account, reward, _held(l, reward) - before, feeX64);
+        paid = _held(l, reward) - before;
+        _chargeReward(l, nfpm, tokenId, account, reward, paid, feeX64, 0);
     }
 
     /// @dev `_locate` then `_bring`; returns whether the position was staked.

@@ -20,7 +20,8 @@ import {
 /// conditions are checked at the current price (spec 2026-12-02); `timeBuffer`, slippages, `minLiquidity` and
 /// schedules are not. Holds no state besides the immutable fee cap.
 contract OrderValidator is IOrderValidator {
-    /// @notice Cap on `protocolFeeX64`, and the platform part of the performance-fee cap.
+    /// @notice Cap on `protocolFeeX64` (taken from principal), and the unsigned part of a rebalance's or an exit's
+    /// performance-fee cap. Compound and harvest performance fees are not checked here (only their signed gas).
     uint64 public immutable maxPlatformFeeX64;
 
     constructor(uint64 maxPlatformFeeX64_) {
@@ -113,18 +114,16 @@ contract OrderValidator is IOrderValidator {
         _toSingleToken(p.swaps, p.destToken, want, o, v);
     }
 
-    function _compound(CompoundParams memory p, OrderV6 memory o, PositionView calldata v) private view {
+    /// @dev The order signs only the gas budget: GAS_FEE is held to it. PERFORMANCE_FEE (on earnings, not principal) is
+    /// not signed and is left to the router's admin cap.
+    function _compound(CompoundParams memory p, OrderV6 memory o, PositionView calldata v) private pure {
         _target(p.nfpm, p.tokenId, o, v);
-        if (
-            uint256(p.performanceFeeX64)
-                > uint256(o.config.autoCompoundConfig.action.maxGasProportionX64) + maxPlatformFeeX64
-        ) {
-            revert FeeAboveSigned();
-        }
+        if (p.gasFeeX64 > o.config.autoCompoundConfig.action.maxGasProportionX64) revert FeeAboveSigned();
         _swapsIntoPair(p.swaps, o, v);
     }
 
-    function _harvest(HarvestParams memory p, OrderV6 memory o, PositionView calldata v) private view {
+    /// @dev Fees as `_compound`.
+    function _harvest(HarvestParams memory p, OrderV6 memory o, PositionView calldata v) private pure {
         _target(p.nfpm, p.tokenId, o, v);
         if (o.config.autoHarvestConfig.action.keepAsPaid) {
             if (p.swaps.length != 0) revert SwapsNotAllowed();
@@ -134,12 +133,7 @@ contract OrderValidator is IOrderValidator {
             _requirePriced(out, o, v);
             _toSingleToken(p.swaps, p.destToken, out, o, v);
         }
-        if (
-            uint256(p.performanceFeeX64)
-                > uint256(o.config.autoHarvestConfig.action.maxGasProportionX64) + maxPlatformFeeX64
-        ) {
-            revert FeeAboveSigned();
-        }
+        if (p.gasFeeX64 > o.config.autoHarvestConfig.action.maxGasProportionX64) revert FeeAboveSigned();
     }
 
     function _target(address nfpm, uint256 tokenId, OrderV6 memory o, PositionView calldata v) private pure {

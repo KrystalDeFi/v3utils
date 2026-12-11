@@ -205,6 +205,17 @@ the chain is dead for good; other types are untouched. Recurring copies in the b
 `signatureTime`, which is consistent. Window: an older order still runs until the newer one first runs — the nonce
 (§6.2) closes that when FE/BE integrate it.
 
+*As built 2026-12-11 (lp-auto-txn parity).* A recurring rebalance is superseded only by a newer **recurring**
+rebalance that ran. lp-auto-txn keeps one recurring and up to three one-shot rebalances per position and, whatever
+rebalance runs, copies the recurring one to the new position; under the rule above a newer one-shot running first
+ended the recurring order (`OrderSuperseded` on the copy). The key gains a flag,
+`latest[keccak(account, nfpm, root, orderType, recurringOnly)]`: every run raises the `recurringOnly == false` slot, a
+recurring rebalance also raises the `true` one; a recurring rebalance checks the `true` slot, every other order the
+`false` slot. So a one-shot is still superseded by any newer rebalance that ran (lp-auto-txn closes one-shots after any
+rebalance), and nothing changes for the other types. Cost: a user who replaces a recurring order with a one-shot
+(lp-auto-txn deletes the old row) leaves the old signature live on-chain until it is cancelled or its nonce
+invalidated; the one-shot running no longer ends it.
+
 ### 6.5 OrderValidator (params)
 
 Stateless contract, `validate(uint8 action, bytes actionData, bytes order, PositionView v) external view`. It
@@ -213,6 +224,16 @@ error on mismatch. One constructor-immutable tunable (redeploy to change, before
 on the unsigned platform fees (protocol/liquidity and the non-gas part of performance). Deploy value 0.1%, twice
 today's largest configured fee (v5 tier fee ≤ 0.05%, `auto_lp_v4_performance_fee_percent` 0.05%); *my call*. The
 router's 30/30/32% caps still apply on top.
+
+*As built 2026-12-11.* The premise was wrong: production `auto_lp_v4_performance_fee_percent` is 0.02 (2%), so with gas
+folded in every compound/harvest failed `FeeAboveSigned` unless the signed gas budget covered the 2% too. User
+decision: the validator holds the router to what the user **signed** and keeps a bound only on what comes out of
+**principal**. Compound and harvest now carry their own `gasFeeX64` (GAS_FEE on the same earnings as PERFORMANCE_FEE,
+farm rewards included; nothing is folded) and the validator checks only `gasFeeX64 <= maxGasProportionX64`. Their
+PERFORMANCE_FEE is not signed and is bounded only by the router's admin cap (32%), as with V3Automation.
+`maxPlatformFeeX64` (0.1%) still caps `protocolFeeX64` (principal) and the unsigned part of a rebalance's or exit's
+performance fee. lp-txn must send gas and performance separately to the router, not folded (#9245 stays for
+V3Automation).
 
 **Type → action** (lives in the validator so new order types need no new router; *my call*):
 REBALANCE → AUTO_ADJUST; RANGE_ORDER, AUTO_EXIT → AUTO_EXIT; AUTO_COMPOUND → AUTO_COMPOUND;
@@ -226,8 +247,8 @@ already enforces its target).
 | AUTO_ADJUST (REBALANCE) | `position.liquidity != 0`; `compoundFees == config.compoundFees`; `gasFeeX64 <= maxGasProportionX64`; `protocolFeeX64`, `performanceFeeX64 <= maxPlatformFeeX64`; every swap's `tokenOut` is `token0` or `token1`; new range matches the gte **or** the lte action (below). |
 | AUTO_EXIT (AUTO_EXIT) | `decrease.liquidity == type(uint128).max` (the flow clamps it to "all"; 2026-12-10: an exact amount could be griefed by anyone adding dust liquidity to the position before the run, so lp-auto-txn must encode the max); `withdrawOnly` ⇒ `swaps` empty and `destToken` a known token (below); else `destToken == tokenOutAddress` and every swap's `tokenOut == tokenOutAddress`; fees as above. |
 | AUTO_EXIT (RANGE_ORDER) | full liquidity as above (and a position with no liquidity is refused for both exits, `EmptyPosition`: a decrease of 0 is fees-only, which would add GAS_FEE to PERFORMANCE_FEE); `destToken` and every swap's `tokenOut` `== (zeroToOne ? token1 : token0)`; fees as above. |
-| AUTO_COMPOUND | `performanceFeeX64 <= maxGasProportionX64 + maxPlatformFeeX64` (gas is folded in, #9245); every swap's `tokenOut` is `token0` or `token1`. |
-| AUTO_HARVEST | `keepAsPaid` ⇒ `swaps` empty and `destToken` a known token; else `destToken == tokenOutAddress` (zero = native) and every swap's `tokenOut == tokenOutAddress`; performance fee as compound. |
+| AUTO_COMPOUND | `gasFeeX64 <= maxGasProportionX64` (2026-12-11: gas is its own fee, no longer folded; `performanceFeeX64` is not checked here); every swap's `tokenOut` is `token0` or `token1`. |
+| AUTO_HARVEST | `keepAsPaid` ⇒ `swaps` empty and `destToken` a known token; else `destToken == tokenOutAddress` (zero = native) and every swap's `tokenOut == tokenOutAddress`; fees as compound. |
 
 What the user ends up holding is decided by the swaps, so the swap `tokenOut` checks are the ones that matter for the
 output. `destToken` names what `amountOut` reports, but the flow also tracks it and calls its `balanceOf` and
@@ -316,7 +337,7 @@ fixture is the contract with the FE and lp-auto-txn. Domain unchanged: `V3UtilsR
 | 5 | `_minNonce` (account => uint256) | `OrderAuth` |
 | 6 | `_orderValidator` | `OrderAuth`; set by ADMIN until `lock()` |
 | 7 | `_link` (key => `Link{uint224 root; uint32 seq}`) | key = keccak(account, nfpm, tokenId) |
-| 8 | `_latest` (key => uint96 `(seq << 64) OR signatureTime`) | key = keccak(account, nfpm, root, orderType) |
+| 8 | `_latest` (key => uint96 `(seq << 64) OR signatureTime`) | key = keccak(account, nfpm, root, orderType, recurringOnly) (flag added 2026-12-11, §6.4) |
 | 9-10 | `_initialized` + `_priceGuard`, `_lastRunAt` | price enforcement, see its spec |
 
 `RouterStorage` appends: `mintedTokenId`, then (price spec) `earnedTokens`, `earnedAmounts`. Nothing reordered.

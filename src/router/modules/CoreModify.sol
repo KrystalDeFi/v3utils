@@ -31,8 +31,9 @@ import {FlowReport} from "../base/FlowReport.sol";
 /// @dev Every flow reads top to bottom in the pipeline order of spec §6.6:
 ///   1. read the position and locate it (`NotPositionHolder()` before anything moves), open the ledger, take the
 ///      position (wallet or farm, §6.4); a staked compound/harvest claims the farm's rewards first and takes
-///      PERFORMANCE_FEE on them;
-///   2. collect the earned fees and take PERFORMANCE_FEE on them (skipped for a staked position whose farm takes its
+///      PERFORMANCE_FEE then GAS_FEE on them;
+///   2. collect the earned fees and take PERFORMANCE_FEE on them, plus GAS_FEE in a compound, a harvest or a
+///      fees-only decrease, which remove no principal (skipped for a staked position whose farm takes its
 ///      trading fees, `earnsTradingFees == false`); then remove liquidity, collect the principal and
 ///      take PROTOCOL_FEE then GAS_FEE on it. Earned fees and principal are told apart by collecting twice (fees
 ///      first), as v4utils does, and each amount is the call's balance delta, never an NFPM-reported figure;
@@ -142,11 +143,11 @@ contract CoreModify is ICoreModify, CoreBase {
 
     /// @inheritdoc ICoreModify
     /// @dev A wallet position compounds its trading fees. A staked one compounds its farm rewards: the farm must allow
-    /// it (`CompoundDisabled()`, before anything moves), claim them (PERFORMANCE_FEE on everything the farm paid), and
-    /// after the swaps the position is unstaked, increased and restaked; its trading fees are added too only if the
-    /// farm lets a staked position earn them. With nothing to add it stays staked: a restake restarts the gauge's
-    /// penalty window, so repeated empty runs would forfeit every claim. The increase takes what the call holds of
-    /// the pool's tokens after the swaps, so the router's own balances are never added.
+    /// it (`CompoundDisabled()`, before anything moves), claim them (PERFORMANCE_FEE and GAS_FEE on everything the farm
+    /// paid), and after the swaps the position is unstaked, increased and restaked; its trading fees are added too only
+    /// if the farm lets a staked position earn them. With nothing to add it stays staked: a restake restarts the
+    /// gauge's penalty window, so repeated empty runs would forfeit every claim. The increase takes what the call holds
+    /// of the pool's tokens after the swaps, so the router's own balances are never added.
     function compound(CompoundParams calldata params) external onlyDelegateCall returns (uint128 liquidity) {
         (Target memory t,) = _target(params.nfpm, params.tokenId);
         address farm = _locate(t.nfpm, t.tokenId, t.account);
@@ -154,10 +155,10 @@ contract CoreModify is ICoreModify, CoreBase {
         address reward = _rewardOf(farm, t.token0);
         Ledger memory l = _open(_candidates(params.swaps, t, t.token0, reward));
 
-        (,, bool taken) = _earnings(l, t, farm, reward, params.performanceFeeX64);
+        (,, bool taken) = _earnings(l, t, farm, reward, params.performanceFeeX64, params.gasFeeX64);
         _swaps(l, params.swaps);
         if (!taken && (_held(l, t.token0) != 0 || _held(l, t.token1) != 0)) {
-            _bringCharged(l, t.nfpm, t.tokenId, t.account, farm, reward, params.performanceFeeX64);
+            _bringEarning(l, t, farm, reward, params.performanceFeeX64, params.gasFeeX64);
             taken = true;
         }
         uint256 used0;
@@ -172,10 +173,10 @@ contract CoreModify is ICoreModify, CoreBase {
     }
 
     /// @inheritdoc ICoreModify
-    /// @dev A staked position claims its farm rewards (PERFORMANCE_FEE on them) and stays staked; its NFT moves only
-    /// when the farm lets it earn trading fees too (unstake, collect, restake). Where the farm cannot compound
-    /// (`canCompound == false`, e.g. xAERO off Base) the reward is paid as is: a `destToken` other than zero or the
-    /// reward, or any `swaps`, reverts `CompoundDisabled()` before anything moves.
+    /// @dev A staked position claims its farm rewards (PERFORMANCE_FEE and GAS_FEE on them) and stays staked; its NFT
+    /// moves only when the farm lets it earn trading fees too (unstake, collect, restake). Where the farm cannot
+    /// compound (`canCompound == false`, e.g. xAERO off Base) the reward is paid as is: a `destToken` other than zero
+    /// or the reward, or any `swaps`, reverts `CompoundDisabled()` before anything moves.
     function harvest(HarvestParams calldata params) external onlyDelegateCall returns (uint256 amountOut) {
         (Target memory t,) = _target(params.nfpm, params.tokenId);
         address farm = _locate(t.nfpm, t.tokenId, t.account);
@@ -189,7 +190,7 @@ contract CoreModify is ICoreModify, CoreBase {
         Ledger memory l = _open(_candidates(params.swaps, t, dest, reward));
 
         (uint256 rewardNet, uint256[] memory feesNet, bool earnsFees) =
-            _earnings(l, t, farm, reward, params.performanceFeeX64);
+            _earnings(l, t, farm, reward, params.performanceFeeX64, params.gasFeeX64);
         // non-zero when something earned is not already `destToken` (only tested against 0, never summed)
         uint256 toConvert;
         if (dest != reward) toConvert = rewardNet;
@@ -252,18 +253,31 @@ contract CoreModify is ICoreModify, CoreBase {
         c[n + 3] = reward;
     }
 
-    /// @dev What compound and harvest gather, net of PERFORMANCE_FEE: a staked position's farm rewards (`rewardNet`;
-    /// the position is unstaked into the router only when the farm lets it earn trading fees), then its trading fees
-    /// (`feesNet`; zeros, and the NFT not taken, when `earnsFees` is false). A wallet position is taken and only
-    /// collects its trading fees. `earnsFees` is also whether the router now holds the NFT.
-    function _earnings(Ledger memory l, Target memory t, address farm, address reward, uint64 feeX64)
+    /// @dev What compound and harvest gather, net of PERFORMANCE_FEE and GAS_FEE: a staked position's farm rewards
+    /// (`rewardNet`; the position is unstaked into the router only when the farm lets it earn trading fees), then its
+    /// trading fees (`feesNet`; zeros, and the NFT not taken, when `earnsFees` is false). A wallet position is taken
+    /// and only collects its trading fees. `earnsFees` is also whether the router now holds the NFT.
+    function _earnings(Ledger memory l, Target memory t, address farm, address reward, uint64 perfX64, uint64 gasX64)
         private
         returns (uint256 rewardNet, uint256[] memory feesNet, bool earnsFees)
     {
         earnsFees = farm == address(0) || _farmFlag(farm, abi.encodeCall(IFarm.earnsTradingFees, ()));
-        if (farm != address(0)) rewardNet = _claimRewards(l, t, farm, reward, feeX64, earnsFees);
+        if (farm != address(0)) rewardNet = _claimRewards(l, t, farm, reward, perfX64, gasX64, earnsFees);
         else _bring(t.nfpm, t.tokenId, t.account, address(0));
-        feesNet = earnsFees ? _collectFees(l, t, feeX64, 0) : new uint256[](2);
+        feesNet = earnsFees ? _collectFees(l, t, perfX64, gasX64) : new uint256[](2);
+    }
+
+    /// @dev A compound's `_bringCharged`: the emissions an unstake pays are earnings, so GAS_FEE is taken on them too.
+    function _bringEarning(
+        Ledger memory l,
+        Target memory t,
+        address farm,
+        address reward,
+        uint64 perfX64,
+        uint64 gasX64
+    ) private {
+        uint256 paid = _bringCharged(l, t.nfpm, t.tokenId, t.account, farm, reward, perfX64);
+        _chargeReward(l, t.nfpm, t.tokenId, t.account, reward, paid, 0, gasX64);
     }
 
     /// @dev Adds everything the call holds of the pool's tokens to the router-held position; a quiet position (nothing
@@ -282,17 +296,22 @@ contract CoreModify is ICoreModify, CoreBase {
     }
 
     /// @dev Claims the staked position's farm rewards to the router (the farm requires the account's claim approval)
-    /// and, with `unstake`, unstakes it into the router right after; then takes PERFORMANCE_FEE on everything the call
-    /// holds of `reward`, i.e. what the farm paid, claim and unstake together. The flow has taken no inputs, so nothing
-    /// else of `reward` can be held yet. Returns the net reward.
-    function _claimRewards(Ledger memory l, Target memory t, address farm, address reward, uint64 feeX64, bool unstake)
-        private
-        returns (uint256 net)
-    {
+    /// and, with `unstake`, unstakes it into the router right after; then takes PERFORMANCE_FEE and GAS_FEE on
+    /// everything the call holds of `reward`, i.e. what the farm paid, claim and unstake together. The flow has taken
+    /// no inputs, so nothing else of `reward` can be held yet. Returns the net reward.
+    function _claimRewards(
+        Ledger memory l,
+        Target memory t,
+        address farm,
+        address reward,
+        uint64 perfX64,
+        uint64 gasX64,
+        bool unstake
+    ) private returns (uint256 net) {
         _delegate(farm, abi.encodeCall(IFarm.claim, (t.nfpm, t.tokenId, t.account)));
         if (unstake) _bring(t.nfpm, t.tokenId, t.account, farm);
         uint256 paid = _held(l, reward);
-        net = paid - _chargeReward(l, t.nfpm, t.tokenId, t.account, reward, paid, feeX64);
+        net = paid - _chargeReward(l, t.nfpm, t.tokenId, t.account, reward, paid, perfX64, gasX64);
     }
 
     /// @dev Collects what the position owes (its earned fees, before any decrease) and takes PERFORMANCE_FEE, then

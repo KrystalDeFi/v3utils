@@ -351,7 +351,10 @@ All flows follow the pipeline in §6.6. Every flow except mint uses take, act, p
     performance 32%.
 - **Rewards are always fee-collectible, as `PERFORMANCE_FEE`** (user decision; V3Utils labels its fee on collected
   trading fees `PERFORMANCE_FEE` the same way). That covers:
-  - farm rewards on compound and harvest, one `performanceFeeX64` with gas folded in (PR #64);
+  - farm rewards on compound and harvest, one `performanceFeeX64` with gas folded in (PR #64). *As built
+    2026-12-11:* compound and harvest take their own `gasFeeX64` as GAS_FEE on the same earnings (trading fees and
+    farm rewards, unstake emissions in a compound included), after PERFORMANCE_FEE; nothing is folded, so the order
+    validator can hold the gas to the signed budget (11-25 spec §6.5);
   - trading fees collected by harvest or compound on an unstaked position, and the fee portion of a withdraw;
   - user calls and bot calls alike.
 - **Labels are correct by construction.** The router takes the fees itself, so no label is hardcoded the way V3Utils'

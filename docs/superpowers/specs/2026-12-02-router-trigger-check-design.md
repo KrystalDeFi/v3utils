@@ -178,6 +178,10 @@ rebalance signed on the same ancestor in the same second both stay live. This wa
 (which needs no tie at all: any older one-shot running first). With every automated mint recorded (§6.2), the
 recurring order runs on the one-shot's child off its record, so the old §8 item 6 backend rule is no longer needed.
 
+*2026-12-11:* the converse case, a newer one-shot running before an older recurring order, used to supersede the
+recurring one on the child; supersede now keeps a separate slot for recurring rebalances (11-25 spec §6.4), so it runs
+there too.
+
 Why this matches the backend: a recurring child order is created for the minted position with the reference set at
 that point; after §8 that value is exactly the recorded one. An order the user re-signs on a child is signed on the
 target itself, so it uses its own signed reference, as the backend does.

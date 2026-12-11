@@ -455,7 +455,8 @@ contract PriceEnforcementTest is UniV3FlowBase, RunLogs {
             tokenId: tokenId,
             swaps: new SwapParams[](0),
             increase: IncreaseParams({minLiquidity: 0, deadline: block.timestamp}),
-            performanceFeeX64: PERF_FEE_X64
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
         vm.recordLogs();
         _run(tokenId, AutoAction.AUTO_COMPOUND, abi.encode(p));

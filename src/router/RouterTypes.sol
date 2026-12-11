@@ -135,6 +135,10 @@ struct CompoundParams {
     SwapParams[] swaps;
     IncreaseParams increase;
     uint64 performanceFeeX64;
+    /// @dev GAS_FEE on the same earnings as `performanceFeeX64` (trading fees, farm rewards): a compound or harvest
+    /// removes no principal, so this is where its gas is charged. Under automation it is checked against the order's
+    /// signed `maxGasProportionX64`.
+    uint64 gasFeeX64;
 }
 
 struct HarvestParams {
@@ -143,4 +147,6 @@ struct HarvestParams {
     SwapParams[] swaps;
     address destToken;
     uint64 performanceFeeX64;
+    /// @dev As `CompoundParams.gasFeeX64`.
+    uint64 gasFeeX64;
 }

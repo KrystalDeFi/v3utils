@@ -56,7 +56,8 @@ contract CompoundHarvestTest is UniV3FlowBase {
             tokenId: tokenId,
             swaps: swaps,
             increase: IncreaseParams({minLiquidity: 0, deadline: block.timestamp}),
-            performanceFeeX64: PERF_FEE_X64
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
     }
 
@@ -66,7 +67,12 @@ contract CompoundHarvestTest is UniV3FlowBase {
         returns (HarvestParams memory)
     {
         return HarvestParams({
-            nfpm: NFPM, tokenId: tokenId, swaps: swaps, destToken: destToken, performanceFeeX64: PERF_FEE_X64
+            nfpm: NFPM,
+            tokenId: tokenId,
+            swaps: swaps,
+            destToken: destToken,
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
     }
 
@@ -130,6 +136,56 @@ contract CompoundHarvestTest is UniV3FlowBase {
         _assertCompoundLog(
             logs, tokenId, added, _net10(fee0) - (_bal(WETH, alice) - weth0), _net10(fee1) - (_bal(USDC, alice) - usdc0)
         );
+    }
+
+    /// Gas is charged as its own GAS_FEE on the earned fees (not folded into PERFORMANCE_FEE): both fees are taken on
+    /// the gross earned amounts, PERFORMANCE then GAS, and only the rest is added.
+    function test_compound_gasFee_takenOnEarnedFees() public {
+        (uint256 tokenId, uint128 liquidity) = _aliceMints();
+        _churn();
+        (uint256 fee0, uint256 fee1) = _earned(tokenId);
+        CompoundParams memory p = _compoundParams(tokenId, new SwapParams[](0));
+        p.gasFeeX64 = GAS_FEE_X64;
+
+        vm.recordLogs();
+        uint128 added = _compound(alice, p);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_liquidityOf(tokenId), liquidity + added, "position grew");
+
+        (IRouterErrors.TakeFeesEventData[] memory fees, uint256[] memory ids, uint256 n) = _takeFeesLogs(logs);
+        assertEq(n, 2, "performance and gas");
+        assertEq(uint8(fees[0].feeType), uint8(FeeType.PERFORMANCE_FEE));
+        assertEq(uint8(fees[1].feeType), uint8(FeeType.GAS_FEE));
+        assertEq(fees[1].feeX64, GAS_FEE_X64);
+        assertEq(ids[1], tokenId);
+        assertEq(fees[1].feeTokens[0].amount, _fee(fee0, GAS_FEE_X64), "gas on WETH");
+        assertEq(fees[1].feeTokens[1].amount, _fee(fee1, GAS_FEE_X64), "gas on USDC");
+        assertEq(
+            _bal(WETH, routerFeeTaker), _fee(fee0, PERF_FEE_X64) + _fee(fee0, GAS_FEE_X64), "taker WETH: both fees"
+        );
+        assertEq(
+            _bal(USDC, routerFeeTaker), _fee(fee1, PERF_FEE_X64) + _fee(fee1, GAS_FEE_X64), "taker USDC: both fees"
+        );
+    }
+
+    function test_harvest_gasFee_takenOnEarnedFees() public {
+        (uint256 tokenId,) = _aliceMints();
+        _churn();
+        (uint256 fee0, uint256 fee1) = _earned(tokenId);
+        // a pool-token destination with no swaps pays both tokens as they are
+        HarvestParams memory p = _harvestParams(tokenId, WETH, new SwapParams[](0));
+        p.gasFeeX64 = GAS_FEE_X64;
+        uint256 usdc0 = _bal(USDC, alice);
+
+        vm.recordLogs();
+        uint256 out = _harvest(alice, p);
+        (IRouterErrors.TakeFeesEventData[] memory fees,, uint256 n) = _takeFeesLogs(vm.getRecordedLogs());
+        assertEq(n, 2, "performance and gas");
+        assertEq(uint8(fees[1].feeType), uint8(FeeType.GAS_FEE));
+        uint256 net0 = fee0 - _fee(fee0, PERF_FEE_X64) - _fee(fee0, GAS_FEE_X64);
+        uint256 net1 = fee1 - _fee(fee1, PERF_FEE_X64) - _fee(fee1, GAS_FEE_X64);
+        assertEq(out, net0, "WETH paid net of both fees");
+        assertEq(_bal(USDC, alice) - usdc0, net1, "USDC paid net of both fees");
     }
 
     /// @dev The CompoundFees log names the position, its new liquidity and what the NFPM took (net fees less leftover).

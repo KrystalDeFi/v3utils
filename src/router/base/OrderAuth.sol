@@ -32,8 +32,12 @@ abstract contract OrderAuth is IRouterErrors {
     /// router mints (automated, or the account's own `adjustRange`), so the chain a signed order covers is exactly
     /// what the router itself produced for that account.
     mapping(bytes32 => Link) private _link;
-    /// @dev keccak256(abi.encode(account, nfpm, root, orderType)) -> (seq << 64 | signatureTime) of the newest order
-    /// that ran: an order older than it, in (seq, signatureTime) order, is superseded.
+    /// @dev keccak256(abi.encode(account, nfpm, root, orderType, recurringOnly)) -> (seq << 64 | signatureTime) of the
+    /// newest order of that type that ran on the chain (`recurringOnly`: the newest recurring rebalance that ran). An
+    /// order older than its slot, in (seq, signatureTime) order, is superseded. A recurring rebalance reads the
+    /// recurring slot, so a newer one-shot rebalance does not end it: lp-auto-txn keeps one recurring and up to three
+    /// one-shot rebalances per position and carries the recurring one over whatever rebalance ran. Every other order
+    /// reads the all-orders slot.
     mapping(bytes32 => uint96) private _latest;
     /// @dev Same key as `_link`: the position was already rebalanced into a linked child. A chain never forks (spec
     /// 11-25 §6.3), so it links no second one.
@@ -79,13 +83,14 @@ abstract contract OrderAuth is IRouterErrors {
         (uint256 root, uint32 seq) = _lineage(account, nfpm, tokenId);
         (uint256 qRoot, uint32 qSeq) = _lineage(account, nfpm, o.tokenId);
         if (qRoot != root || qSeq > seq) revert NotInLineage();
-        if (_pack(qSeq, o.signatureTime) < _latest[_latestKey(account, nfpm, root, o.orderType)]) {
+        if (_pack(qSeq, o.signatureTime) < _latest[_latestKey(account, nfpm, root, o.orderType, _isRecurring(o))]) {
             revert OrderSuperseded();
         }
     }
 
-    /// @dev After a successful flow: marks a one-shot order used, records `o` as the newest of its type, and links the
-    /// position an `adjustRange` minted (`mintedTokenId`, cleared here) into `tokenId`'s chain.
+    /// @dev After a successful flow: marks a one-shot order used, records `o` as the newest of its type (and, for a
+    /// recurring rebalance, the newest recurring one), and links the position an `adjustRange` minted
+    /// (`mintedTokenId`, cleared here) into `tokenId`'s chain.
     function _finish(address account, address nfpm, uint256 tokenId, uint8 action, bytes calldata order, bytes32 digest)
         internal
     {
@@ -93,9 +98,9 @@ abstract contract OrderAuth is IRouterErrors {
         if (_isOneShot(o)) _orderUsed[_key(account, digest)] = true;
         (uint256 root, uint32 seq) = _lineage(account, nfpm, tokenId);
         (, uint32 qSeq) = _lineage(account, nfpm, o.tokenId);
-        bytes32 lk = _latestKey(account, nfpm, root, o.orderType);
         uint96 packed = _pack(qSeq, o.signatureTime);
-        if (packed > _latest[lk]) _latest[lk] = packed;
+        _raise(_latestKey(account, nfpm, root, o.orderType, false), packed);
+        if (_isRecurring(o)) _raise(_latestKey(account, nfpm, root, o.orderType, true), packed);
         _linkMinted(account, nfpm, tokenId, action, root, seq);
     }
 
@@ -155,8 +160,20 @@ abstract contract OrderAuth is IRouterErrors {
         return keccak256(abi.encode(account, nfpm, tokenId));
     }
 
-    function _latestKey(address account, address nfpm, uint256 root, uint8 orderType) private pure returns (bytes32) {
-        return keccak256(abi.encode(account, nfpm, root, orderType));
+    function _raise(bytes32 key, uint96 packed) private {
+        if (packed > _latest[key]) _latest[key] = packed;
+    }
+
+    function _latestKey(address account, address nfpm, uint256 root, uint8 orderType, bool recurringOnly)
+        private
+        pure
+        returns (bytes32)
+    {
+        return keccak256(abi.encode(account, nfpm, root, orderType, recurringOnly));
+    }
+
+    function _isRecurring(OrderV6 memory o) private pure returns (bool) {
+        return o.orderType == OrderV6Enums.ORDER_REBALANCE && o.config.rebalanceConfig.recurring;
     }
 
     /// @dev Rebalance without `recurring`, auto-exit and range order run once; compound, harvest and recurring

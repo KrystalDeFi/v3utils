@@ -498,14 +498,24 @@ contract OrderValidatorTest is OrderV6Builder {
     function test_compound_passes() public view {
         CompoundParams memory p = _compoundP();
         p.swaps = _swap(T0);
-        p.performanceFeeX64 = G + P;
+        p.gasFeeX64 = G;
         _run(AutoAction.AUTO_COMPOUND, abi.encode(p), _compoundOrder(NFPM, ID), _pv());
     }
 
-    function test_compound_performanceAboveSigned_reverts() public {
+    /// The user signs only the gas budget: GAS_FEE above it is refused.
+    function test_compound_gasAboveSigned_reverts() public {
         CompoundParams memory p = _compoundP();
-        p.performanceFeeX64 = G + P + 1;
+        p.gasFeeX64 = G + 1;
         _expect(IOrderValidator.FeeAboveSigned.selector);
+        _run(AutoAction.AUTO_COMPOUND, abi.encode(p), _compoundOrder(NFPM, ID), _pv());
+    }
+
+    /// PERFORMANCE_FEE is not signed: the validator leaves it to the router's admin cap (2% today, plus a full gas
+    /// budget, must pass).
+    function test_compound_performanceNotBoundBySignedGas() public view {
+        CompoundParams memory p = _compoundP();
+        p.gasFeeX64 = G;
+        p.performanceFeeX64 = G + P + 1;
         _run(AutoAction.AUTO_COMPOUND, abi.encode(p), _compoundOrder(NFPM, ID), _pv());
     }
 
@@ -528,7 +538,7 @@ contract OrderValidatorTest is OrderV6Builder {
     function test_harvest_passes() public view {
         HarvestParams memory p = _harvestP(T2);
         p.swaps = _swap(T2);
-        p.performanceFeeX64 = G + P;
+        p.gasFeeX64 = G;
         _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestRef(T2), _pv());
     }
 
@@ -563,10 +573,17 @@ contract OrderValidatorTest is OrderV6Builder {
         _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestRef(T2), _pv());
     }
 
-    function test_harvest_performanceAboveSigned_reverts() public {
+    function test_harvest_gasAboveSigned_reverts() public {
         HarvestParams memory p = _harvestP(T2);
-        p.performanceFeeX64 = G + P + 1;
+        p.gasFeeX64 = G + 1;
         _expect(IOrderValidator.FeeAboveSigned.selector);
+        _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestRef(T2), _pv());
+    }
+
+    function test_harvest_performanceNotBoundBySignedGas() public view {
+        HarvestParams memory p = _harvestP(T2);
+        p.gasFeeX64 = G;
+        p.performanceFeeX64 = G + P + 1;
         _run(AutoAction.AUTO_HARVEST, abi.encode(p), _harvestRef(T2), _pv());
     }
 

@@ -203,7 +203,8 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
             tokenId: tokenId,
             swaps: _swaps1(_step(WETH, USDC, 0, weth - _fee(weth, PERF_FEE_X64) - 1)),
             destToken: USDC,
-            performanceFeeX64: PERF_FEE_X64
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
     }
 
@@ -400,6 +401,84 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         assertTrue(r2 != r1, "B ran on A's mint");
     }
 
+    /// lp-auto-txn keeps one recurring and up to three one-shot rebalances per position, and after any rebalance copies
+    /// the recurring one to the new position. A one-shot signed after the recurring one runs first: the recurring
+    /// order keeps running on the mint (only a newer recurring run supersedes a recurring order).
+    function test_newerOneShot_doesNotSupersedeOlderRecurring() public {
+        (uint256 r,) = _aliceMints();
+        _churn();
+        bytes memory data = abi.encode(_balancedAdjust(r));
+        (bytes memory orderRec, bytes memory sigRec) =
+            _signV6(router, aliceKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data));
+
+        vm.warp(block.timestamp + 1); // the one-shot is the newer signature
+        OrderV6 memory one = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
+        one.config.rebalanceConfig.recurring = false;
+        (bytes memory orderOne, bytes memory sigOne) = _signV6(router, aliceKey, one);
+
+        data = abi.encode(_balancedAdjust(r));
+        (uint256 r1,) =
+            abi.decode(_autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, orderOne, sigOne), (uint256, uint128));
+        (uint256 r2,) = abi.decode(
+            _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, abi.encode(_balancedAdjust(r1)), orderRec, sigRec),
+            (uint256, uint128)
+        );
+        (uint256 root, uint32 seq) = router.lineage(alice, NFPM, r2);
+        assertEq(root, r);
+        assertEq(seq, 2);
+    }
+
+    /// The other direction is unchanged: once a newer recurring order has run, an older one-shot is superseded on the
+    /// chain (lp-auto-txn closes one-shots after any rebalance and never copies them).
+    function test_newerRecurring_supersedesOlderOneShot() public {
+        (uint256 r,) = _aliceMints();
+        _churn();
+        bytes memory data = abi.encode(_balancedAdjust(r));
+        OrderV6 memory one = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
+        one.config.rebalanceConfig.recurring = false;
+        (bytes memory orderOne, bytes memory sigOne) = _signV6(router, aliceKey, one);
+
+        vm.warp(block.timestamp + 1);
+        (bytes memory orderRec, bytes memory sigRec) =
+            _signV6(router, aliceKey, _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data));
+
+        data = abi.encode(_balancedAdjust(r));
+        (uint256 r1,) =
+            abi.decode(_autoWith(alice, NFPM, r, AutoAction.AUTO_ADJUST, data, orderRec, sigRec), (uint256, uint128));
+        data = abi.encode(_balancedAdjust(r1));
+        vm.expectRevert(IRouterErrors.OrderSuperseded.selector);
+        _autoWith(alice, NFPM, r1, AutoAction.AUTO_ADJUST, data, orderOne, sigOne);
+    }
+
+    /// Production fees: a 2% PERFORMANCE_FEE (not signed) plus a GAS_FEE within the user's signed 2% gas budget.
+    function test_auto_compound_prodFees_gasWithinSigned() public {
+        (uint256 tokenId, uint128 liquidity) = _aliceMints();
+        _churn();
+        uint64 two = 368934881474191032; // 0.02 * 2^64
+        uint64 one = 184467440737095516; // 0.01 * 2^64
+        CompoundParams memory p = CompoundParams({
+            nfpm: NFPM,
+            tokenId: tokenId,
+            swaps: new SwapParams[](0),
+            increase: IncreaseParams({minLiquidity: 0, deadline: block.timestamp}),
+            performanceFeeX64: two,
+            gasFeeX64: one
+        });
+        OrderV6 memory o = _compoundOrder(NFPM, tokenId);
+        o.config.autoCompoundConfig.action.maxGasProportionX64 = two;
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        uint128 added =
+            abi.decode(_autoWith(alice, NFPM, tokenId, AutoAction.AUTO_COMPOUND, abi.encode(p), order, sig), (uint128));
+        assertEq(_liquidityOf(tokenId), liquidity + added, "compounded");
+
+        // a gas fee above the signed budget is refused
+        _churn();
+        p.gasFeeX64 = two + 1;
+        p.increase.deadline = block.timestamp;
+        vm.expectRevert(IOrderValidator.FeeAboveSigned.selector);
+        _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_COMPOUND, abi.encode(p), order, sig);
+    }
+
     /// @dev Pushes the pool up by buying WETH with `usdc`, lets the 60 s TWAP window pass, and writes an observation
     /// with a dust swap so the TWAP follows spot (the 11-30 spot-vs-TWAP gate then passes).
     function _pushUp(uint256 usdc) internal {
@@ -535,7 +614,8 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
             tokenId: tokenId,
             swaps: new SwapParams[](0),
             increase: IncreaseParams({minLiquidity: 0, deadline: block.timestamp}),
-            performanceFeeX64: PERF_FEE_X64
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
         uint128 added =
             abi.decode(_auto(aliceKey, alice, NFPM, tokenId, AutoAction.AUTO_COMPOUND, abi.encode(p)), (uint128));
