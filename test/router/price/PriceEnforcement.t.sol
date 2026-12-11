@@ -79,7 +79,7 @@ abstract contract RunLogs is AutomationOrders {
     }
 }
 
-/// @notice Price enforcement end to end on an Arbitrum fork: real `OrderValidator`, real `PriceGuard(200, 5%)`, the
+/// @notice Price enforcement end to end on an Arbitrum fork: real `OrderValidator`, real `PriceGuard(200)`, the
 /// UniV3 adapter and a mock swap router the operator's calldata runs through. Orders tolerate 1% (0.5% + 0.5%).
 contract PriceEnforcementTest is UniV3FlowBase, RunLogs {
     uint64 internal constant PERF_FEE_X64 = 1844674407370955161; // 10%

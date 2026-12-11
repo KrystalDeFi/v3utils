@@ -123,7 +123,9 @@ contract AlgebraIntegralFarmingBufferTest is Test {
         vm.stopPrank();
         vm.startPrank(admin);
         router.setModule(CoreHarness.takeAndPutBack.selector, address(new CoreHarness()));
-        router.setAdapter(address(inpfm = new MockIntegralFarmNfpm()), address(new AlgebraIntegralAdapter(new address[](0))));
+        router.setAdapter(
+            address(inpfm = new MockIntegralFarmNfpm()), address(new AlgebraIntegralAdapter(new address[](0)))
+        );
         vm.stopPrank();
         center = new MockFarmingV123(inpfm, buffer);
         inpfm.setCenter(address(center));
@@ -184,6 +186,54 @@ contract AlgebraIntegralFarmingBufferTest is Test {
         _setUpIntegral(0);
         center.setRefuse(true);
         skip(2 days);
+        _custody();
+        assertEq(center.rewards(alice), 0);
+    }
+
+    /// A farming center older than the buffer (no `eternalFarming()`) has no buffer: the rewards are collected.
+    function test_noEternalFarmingGetter_collectedToOwner() public {
+        _setUpIntegral(0);
+        vm.mockCallRevert(address(center), abi.encodeWithSignature("eternalFarming()"), "");
+        skip(2 days);
+        _custody();
+        assertEq(center.rewards(alice), 2 days * 1e18);
+    }
+
+    /// A farming with a buffer whose other getters fail: the rewards are left alone (collecting might forfeit them)
+    /// and the position is still taken.
+    function test_bufferGetterFails_notCollected() public {
+        bytes[3] memory calls = [
+            abi.encodeWithSignature("farms(uint256,bytes32)"),
+            abi.encodeWithSignature("poolFarmingBuffer(address)"),
+            abi.encodeWithSignature("isBufferExempt(address)")
+        ];
+        for (uint256 i; i < calls.length; ++i) {
+            uint256 snap = vm.snapshotState();
+            _setUpIntegral(3 days);
+            vm.mockCallRevert(address(center), calls[i], "");
+            skip(4 days);
+            _custody();
+            assertEq(center.rewards(alice) + center.rewards(address(0)), 0, "left in the farming");
+            vm.revertToState(snap);
+        }
+    }
+
+    /// A farming center whose deposit or incentive lookups fail, or answer short: nothing is collected and the
+    /// position is still taken.
+    function test_incentiveLookupFails_custodyStillWorks() public {
+        _setUpIntegral(0);
+        skip(2 days);
+        uint256 snap = vm.snapshotState();
+        vm.mockCallRevert(address(center), abi.encodeWithSignature("deposits(uint256)"), "");
+        _custody();
+        vm.revertToState(snap);
+        vm.mockCallRevert(address(center), abi.encodeWithSelector(MockFarmingV123.incentiveKeys.selector), "");
+        _custody();
+        vm.revertToState(snap);
+        vm.mockCall(address(center), abi.encodeWithSelector(MockFarmingV123.incentiveKeys.selector), abi.encode(1));
+        _custody();
+        vm.revertToState(snap);
+        vm.mockCallRevert(address(inpfm), abi.encodeWithSignature("tokenFarmedIn(uint256)"), "");
         _custody();
         assertEq(center.rewards(alice), 0);
     }

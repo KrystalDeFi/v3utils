@@ -347,14 +347,17 @@ slippage; compound swaps with min 0; mint mins 0); vfat Sickle (slippage "ADVISO
 
 Branch `feat/v3-router-enforcement`. Test run at the end of the branch: 474 tests passed, 0 failed, 0 skipped (474 total tests), 38 suites (`FOUNDRY_EVM_VERSION=cancun forge test`); router suite 398 passed (`--match-path "test/router/**"`).
 
-**Deployed (script).** `PriceGuard(200, 922337203685477580)` and `setPriceGuard`; `Deployment.priceGuard`. Uni-like
-adapters (`UniV3Adapter`, `AerodromeAdapter`, `RamsesV3Adapter`) take `constructor(uint16 observationTarget_)` from
-`_observationTarget()`: chain 1 -> 8, 10 -> 40, 56 -> 75, 137 -> 40, 8453 -> 40, 42161 -> 75; any other chain reads
+**Deployed (script).** `PriceGuard(200)` (200-tick spot-vs-TWAP gate; no slippage cap since 2026-12-09) and
+`setPriceGuard`; `Deployment.priceGuard`. Uni-like adapters take the observation target: `UniV3Adapter` and
+`AerodromeAdapter` as `constructor(uint16 observationTarget_)`, `RamsesV3Adapter` as `(observationTarget_, voter)`
+(`RAMSES_VOTER`). `AlgebraIntegralAdapter` takes its trusted custom-pool deployers (`INTEGRAL_CUSTOM_DEPLOYERS`,
+up to 4). The target comes from
+`_observationTarget()`: chain 1 -> 8, 10 -> 40, 56 -> 75, 137 -> 40, 999 -> 75, 8453 -> 40, 42161 -> 75; any other chain reads
 `OBSERVATION_TARGET` (the script reverts when unset, or when 0 or above 100; resolved before the broadcast starts).
 A pool writes at most one observation per block timestamp (whole seconds), so 75 slots cover the 60 s window on any
 chain; BSC's 100 and Arbitrum's 300 (and the old 2,000 bound: ~44.5M gas, over EIP-7825's 2^24 per-transaction cap)
 were corrected 2026-12-08 after PR #66 review R9.
-Growth cap is `4 x target`. Algebra V1 and Integral adapters take no target. The router links the external library
+Growth cap is `4 x target`, at most 20 slots per call. Algebra V1 and Integral adapters take no target. The router links the external library
 `AutomationPrice`; forge deploys and links it in the broadcast (verification needs
 `--libraries src/router/price/AutomationPrice.sol:AutomationPrice:<addr>`; `Verify.s.sol` now emits it).
 

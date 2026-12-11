@@ -134,33 +134,59 @@ contract AlgebraIntegralAdapter is AdapterBase {
     /// compound) would otherwise not touch them at all. Collecting is best effort: a farming that refuses (an ended or
     /// deactivated incentive) must never block a flow, withdrawals included.
     function beforeCustody(address nfpm, uint256 tokenId) external payable override onlyDelegateCall {
-        (bool ok, bytes memory ret) = nfpm.staticcall(abi.encodeCall(IIntegralFarmingNfpm.farmingCenter, ()));
-        if (!ok || ret.length < 32) return;
+        (bool ok, bytes memory ret) = _view(nfpm, abi.encodeCall(IIntegralFarmingNfpm.farmingCenter, ()), 32);
+        if (!ok) return;
         address center = abi.decode(ret, (address));
-        if (center == address(0) || IIntegralFarmingNfpm(nfpm).tokenFarmedIn(tokenId) != center) return;
-        bytes32 incentiveId = IFarmingCenter(center).deposits(tokenId);
+        if (center == address(0)) return;
+        (ok, ret) = _view(nfpm, abi.encodeCall(IIntegralFarmingNfpm.tokenFarmedIn, (tokenId)), 32);
+        if (!ok || abi.decode(ret, (address)) != center) return;
+        (ok, ret) = _view(center, abi.encodeCall(IFarmingCenter.deposits, (tokenId)), 32);
+        if (!ok) return;
+        bytes32 incentiveId = abi.decode(ret, (bytes32));
         if (incentiveId == bytes32(0)) return;
+        (ok, ret) = _view(center, abi.encodeCall(IFarmingCenter.incentiveKeys, (incentiveId)), 128);
+        if (!ok) return;
         IncentiveKey memory key;
-        (key.rewardToken, key.bonusRewardToken, key.pool, key.nonce) = IFarmingCenter(center).incentiveKeys(incentiveId);
+        (key.rewardToken, key.bonusRewardToken, key.pool, key.nonce) =
+            abi.decode(ret, (address, address, address, uint256));
         if (_inFarmingBuffer(nfpm, center, key.pool, incentiveId, tokenId)) return;
         try IFarmingCenter(center).collectRewards(key, tokenId) {} catch {}
     }
 
-    /// @dev v1.2.3 `AlgebraEternalFarming._accountRewards`: rewards collected before `enteredTimestamp + buffer` are
-    /// forfeited unless the owner is exempt. A farming without `defaultFarmingBuffer` has no buffer.
+    /// @dev A center without `eternalFarming()` or a farming without `defaultFarmingBuffer()` predates the buffer:
+    /// false. Once a buffer exists, any getter that fails counts as inside it: leaving the rewards in the farming is
+    /// safe, collecting might forfeit them.
     function _inFarmingBuffer(address nfpm, address center, address pool_, bytes32 incentiveId, uint256 tokenId)
         private
         view
         returns (bool)
     {
-        address farming = IFarmingCenter(center).eternalFarming();
-        (bool ok, bytes memory ret) = farming.staticcall(abi.encodeCall(IEternalFarmingBuffer.defaultFarmingBuffer, ()));
-        if (!ok || ret.length < 32) return false;
-        uint256 buffer = IEternalFarmingBuffer(farming).poolFarmingBuffer(pool_);
-        if (buffer == 0) buffer = abi.decode(ret, (uint64));
-        if (buffer == 0 || IEternalFarmingBuffer(farming).isBufferExempt(INfpm(nfpm).ownerOf(tokenId))) return false;
-        (,,, uint64 entered,,) = IEternalFarmingBuffer(farming).farms(tokenId, incentiveId);
+        (bool ok, bytes memory ret) = _view(center, abi.encodeCall(IFarmingCenter.eternalFarming, ()), 32);
+        if (!ok) return false;
+        address farming = abi.decode(ret, (address));
+        (ok, ret) = _view(farming, abi.encodeCall(IEternalFarmingBuffer.defaultFarmingBuffer, ()), 32);
+        if (!ok) return false;
+        uint256 buffer = abi.decode(ret, (uint64));
+        (ok, ret) = _view(farming, abi.encodeCall(IEternalFarmingBuffer.poolFarmingBuffer, (pool_)), 32);
+        if (!ok) return true;
+        if (abi.decode(ret, (uint64)) != 0) buffer = abi.decode(ret, (uint64));
+        if (buffer == 0) return false;
+        (ok, ret) = _view(nfpm, abi.encodeWithSignature("ownerOf(uint256)", tokenId), 32);
+        if (!ok) return true;
+        (ok, ret) =
+            _view(farming, abi.encodeCall(IEternalFarmingBuffer.isBufferExempt, (abi.decode(ret, (address)))), 32);
+        if (!ok) return true;
+        if (abi.decode(ret, (bool))) return false;
+        (ok, ret) = _view(farming, abi.encodeCall(IEternalFarmingBuffer.farms, (tokenId, incentiveId)), 192);
+        if (!ok) return true;
+        (,,, uint64 entered,,) = abi.decode(ret, (uint128, int24, int24, uint64, uint256, uint256));
         return block.timestamp < entered + buffer;
+    }
+
+    /// @dev A staticcall that fails, rather than reverting, when the call reverts or returns fewer than `minLen` bytes.
+    function _view(address target, bytes memory data, uint256 minLen) private view returns (bool ok, bytes memory ret) {
+        (ok, ret) = target.staticcall(data);
+        ok = ok && ret.length >= minLen;
     }
 
     function _tokens(address nfpm, uint256 tokenId) internal view override returns (address token0, address token1) {
