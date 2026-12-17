@@ -39,8 +39,8 @@ the AccessManager variant (#67).
 - **One address everywhere:** CREATE2 through the canonical factory. The constructor takes the initializer, so the
   address commits to our deployer: somebody who replays the deployment on a new chain gets a router only we can
   initialize. With `tx.origin` they would have owned our address there.
-- **Pinned bytecode:** the `v3router` profile drops the metadata hash, and the script refuses to run when the router's
-  creation code is not `ROUTER_CODE_HASH`. A chain added later cannot silently get a different address.
+- **Bytecode:** the `v3router` profile drops the metadata hash, so only a code change moves the router's address. The
+  script does not pin the code: run from changed router code, it deploys a new router at a new address.
 - **Preflight:** before anything is sent the script checks the chain id, the Safe's code and threshold, the deployer's
   balance, that no configured role goes to the deployer, and that every configured contract has code. forge simulates
   all chains first, so one failure stops all of them.
@@ -48,10 +48,13 @@ the AccessManager variant (#67).
   After the hand-over, a config change reverts with a message that the Safe has to make it.
 - **Check:** `make check-v3router` compares the live router with the config and fails if the deployer has any role.
   AccessControl cannot list role holders, so it cannot prove that no unknown address has one.
+- **Addresses:** the deploy ends with `make record-v3router`, which runs the same check on the live chain and then writes
+  the addresses to `contracts.json`. It is a separate forge run because forge executes the deploy script before it sends
+  anything. It can be run alone for a chain that is already deployed.
 
 ## Before the first deployment
 
-- Any router code change moves the address and needs a new `ROUTER_CODE_HASH`. Deploy from a merged commit.
+- Any router code change moves the address. Deploy from a merged commit.
 - The Safe on Elysium (99901) is still 3-of-8; it is 4-of-9 elsewhere.
 - The fee taker is `0x8E2A9D954e7c88a00d3571EeaB3d5E733a309426` on every chain. Some V3Utils and V3Automation deployments
   still use `0x8C4f68B691BDc29deCe2c4e569a6Cff3f042676f`.

@@ -9,9 +9,8 @@ solc = "0.8.15"
 fs_permissions = [{ access = "read", path = "./script/config" }]
 
 # V3UtilsRouter deploys (`make *-v3router`). bytecode_hash = "none" keeps the source/settings hash out of the bytecode,
-# so the router's CREATE2 address moves only when its code does, not on a comment, remapping or dependency change; the
-# deploy script also pins the bytecode (ROUTER_CODE_HASH). evm_version is for simulating against Aero's gauge factory:
-# forge caps it at london when compiling with solc 0.8.15.
+# so the router's CREATE2 address moves only when its code does, not on a comment, remapping or dependency change.
+# evm_version is for simulating against Aero's gauge factory: forge caps it at london when compiling with solc 0.8.15.
 [profile.v3router]
 src = 'src'
 out = 'out'
@@ -21,7 +20,10 @@ optimizer_runs = 200
 solc = "0.8.15"
 bytecode_hash = "none"
 evm_version = "cancun"
-fs_permissions = [{ access = "read", path = "./script/config" }]
+fs_permissions = [
+    { access = "read", path = "./script/config" },
+    { access = "read-write", path = "./contracts.json" },
+]
 
 [profile.v3utilslinker]
 src = 'src'

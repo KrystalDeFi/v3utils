@@ -83,7 +83,9 @@ deploy-everything:
 # same address on every chain.
 #   make dryrun-v3router CHAINS=8453,10               simulate (no transactions, no key)
 #   make deploy-v3router CHAINS=8453,10 ACCOUNT=name  deploy with that keystore, which must be the config's deployer; asks
-#                                                     for its password once. Safe to rerun: it finishes what is missing
+#                                                     for its password once. Safe to rerun: it finishes what is missing.
+#                                                     Then records the addresses
+#   make record-v3router CHAINS=8453,10               check the live routers, then write their addresses to contracts.json
 #   make check-v3router  CHAINS=8453,10               compare the live routers with the config, roles included; run it
 #                                                     before the Safe calls lock()
 #   make verify-v3router CHAINS=8453,10               verify every contract on the explorers
@@ -91,7 +93,7 @@ deploy-everything:
 # rerun after an interrupted broadcast.
 # Needs RPC_<chainId> for each chain (see sample.env). FORGE_FLAGS passes anything else to the deploy, e.g.
 # FORGE_FLAGS="--with-gas-price 20gwei".
-.PHONY: dryrun-v3router deploy-v3router check-v3router verify-v3router v3router-args
+.PHONY: dryrun-v3router deploy-v3router record-v3router check-v3router verify-v3router v3router-args
 V3ROUTER_SCRIPT = FOUNDRY_PROFILE=v3router forge script script/V3UtilsRouter.s.sol:V3UtilsRouterScript
 v3router-args:
 	@test -n "$(CHAINS)" || { echo "set CHAINS, e.g. CHAINS=8453,10"; exit 1; }
@@ -100,6 +102,9 @@ dryrun-v3router: v3router-args
 deploy-v3router: v3router-args
 	@test -n "$(ACCOUNT)" || { echo "set ACCOUNT to the deployer's keystore name (cast wallet list)"; exit 1; }
 	$(V3ROUTER_SCRIPT) --sig 'run(uint256[])' '[$(CHAINS)]' --account $(ACCOUNT) --broadcast --slow --start-fresh $(FORGE_FLAGS)
+	@$(MAKE) record-v3router CHAINS=$(CHAINS) || { echo "deployed, but not recorded: run make record-v3router CHAINS=$(CHAINS)"; exit 1; }
+record-v3router: v3router-args
+	$(V3ROUTER_SCRIPT) --sig 'record(uint256[])' '[$(CHAINS)]'
 check-v3router: v3router-args
 	$(V3ROUTER_SCRIPT) --sig 'check(uint256[])' '[$(CHAINS)]'
 verify-v3router: v3router-args

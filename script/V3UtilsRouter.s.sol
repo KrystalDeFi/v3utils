@@ -27,9 +27,10 @@ interface ISafe {
 /// configured operators and DEFAULT_ADMIN_ROLE + ADMIN_ROLE to the Safe, then the deployer renounces both. The deployer
 /// is admin only in between (registration needs ADMIN_ROLE) and holds no role at the end. Never calls `lock()`.
 ///
-/// Everything is CREATE2 through the canonical factory, so the router has one address on every chain, and a rerun skips
-/// what is already there: after a run that stopped halfway, run it again. forge simulates every chain before it sends
-/// anything, so a failed requirement on any chain means no transaction on all of them.
+/// Everything is CREATE2 through the canonical factory, so the same router code has one address on every chain (changed
+/// code is a new router at a new address), and a rerun skips what is already there: after a run that stopped halfway, run
+/// it again. forge simulates every chain before it sends anything, so a failed requirement on any chain means no
+/// transaction on all of them.
 contract V3UtilsRouterScript is Script {
     struct Deployment {
         V3UtilsRouter router;
@@ -40,10 +41,7 @@ contract V3UtilsRouterScript is Script {
     }
 
     bytes32 public constant SALT = keccak256("krystal.V3UtilsRouter");
-    /// @dev keccak256 of the router's creation code (without the constructor argument) under [profile.v3router]. It
-    /// fixes the address, so a source or build change fails here instead of silently moving the router on the next
-    /// chain. Update it only before the first deployment, or to move to a new address on purpose.
-    bytes32 public constant ROUTER_CODE_HASH = 0x4180d97ee799a5164b6d0c8b72d10c1aac53a8e2a5ba89509519d80c5358af62;
+    string internal constant ADDRESSES = "contracts.json";
 
     // ---------------------------------------------------------------- entry points
 
@@ -52,7 +50,6 @@ contract V3UtilsRouterScript is Script {
     function run(uint256[] calldata chainIds) external {
         address deployer = Config.deployer(Config.load());
         require(msg.sender == deployer || msg.sender == DEFAULT_SENDER, "the signer is not the configured deployer");
-        _requireRouterCode();
         _requireUnique(chainIds);
         for (uint256 i = 0; i < chainIds.length; i++) {
             _fork(chainIds[i]);
@@ -63,7 +60,6 @@ contract V3UtilsRouterScript is Script {
     /// @notice Read-only: reverts unless the live router matches the config on every chain.
     function check(uint256[] calldata chainIds) external {
         address deployer = Config.deployer(Config.load());
-        _requireRouterCode();
         for (uint256 i = 0; i < chainIds.length; i++) {
             _fork(chainIds[i]);
             checkChain(chainIds[i], deployer);
@@ -71,10 +67,21 @@ contract V3UtilsRouterScript is Script {
         }
     }
 
+    /// @notice Writes the addresses of every chain's live deployment to `contracts.json`, after the same checks as
+    /// `check`. Not part of `run`: forge executes that before it sends anything, so it would record a deployment that may
+    /// never happen.
+    function record(uint256[] calldata chainIds) external {
+        address deployer = Config.deployer(Config.load());
+        for (uint256 i = 0; i < chainIds.length; i++) {
+            _fork(chainIds[i]);
+            checkChain(chainIds[i], deployer);
+            _record(chainIds[i], deployer);
+        }
+    }
+
     /// @notice Prints one `forge verify-contract` command per contract and chain. The API key stays a shell variable.
     function verify(uint256[] calldata chainIds) external view {
         address deployer = Config.deployer(Config.load());
-        _requireRouterCode();
         for (uint256 i = 0; i < chainIds.length; i++) {
             _printVerify(chainIds[i], deployer);
         }
@@ -319,13 +326,6 @@ contract V3UtilsRouterScript is Script {
         require(block.chainid == chainId, string.concat("RPC_", vm.toString(chainId), " is another chain's node"));
     }
 
-    function _requireRouterCode() internal pure {
-        require(
-            keccak256(type(V3UtilsRouter).creationCode) == ROUTER_CODE_HASH,
-            "router bytecode is not the pinned one (use the make targets; see ROUTER_CODE_HASH)"
-        );
-    }
-
     function _requireUnique(uint256[] calldata ids) internal pure {
         require(ids.length > 0, "no chain ids");
         for (uint256 i = 0; i < ids.length; i++) {
@@ -364,6 +364,27 @@ contract V3UtilsRouterScript is Script {
         for (uint256 i = 0; i < c.operators.length; i++) {
             console.log("operator", c.operators[i]);
         }
+    }
+
+    function _record(uint256 chainId, address deployer) internal {
+        Config.Chain memory c = _config(chainId);
+        Deployment memory d = predict(chainId, deployer);
+        _writeAddress(chainId, "V3UtilsRouter", address(d.router));
+        _writeAddress(chainId, "CoreMint", d.coreMint);
+        _writeAddress(chainId, "CoreModify", d.coreModify);
+        for (uint256 i = 0; i < c.nfpms.length; i++) {
+            _writeAddress(chainId, _adapterName(c.nfpms[i].kind), d.adapters[i]);
+        }
+        if (d.farm != address(0)) _writeAddress(chainId, "AeroGaugeFarm", d.farm);
+        // writeJson drops the newline at the end of the file
+        vm.writeFile(ADDRESSES, string.concat(vm.readFile(ADDRESSES), "\n"));
+    }
+
+    /// @dev Keys are camelCase and addresses lowercase, like the rest of the file. Other entries are left as they are.
+    function _writeAddress(uint256 chainId, string memory name, address at) internal {
+        bytes(name)[0] |= 0x20;
+        vm.writeJson(vm.toLowercase(vm.toString(at)), ADDRESSES, string.concat(".", vm.toString(chainId), ".", name));
+        console.log(name, at);
     }
 
     function _printVerify(uint256 chainId, address deployer) internal view {
