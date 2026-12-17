@@ -189,6 +189,9 @@ contract OrderValidator is IOrderValidator {
         }
     }
 
+    /// @dev Binds where the swaps go, not that they happen: an empty or partial swap list passes, and the account then
+    /// receives the unconverted tokens. Conversion into `want` (an exit's or harvest's `tokenOutAddress`, a range
+    /// order's far token) is the operator's, like its swap prices (spec 2026-11-25 §11).
     function _toSingleToken(SwapParams[] memory swaps, address destToken, address want, PositionView calldata v)
         private
         pure

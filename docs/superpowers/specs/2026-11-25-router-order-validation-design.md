@@ -400,7 +400,10 @@ on how often an operator can churn a position.
 - `PriceGuard`, `IPriceGuard`, `setPriceGuard` / `priceGuard()`, `ValueChecked`, and the guard errors
   (`PriceDeviation`, `ValueLoss`, `GuardMismatch`, `InvalidPriceRef`, `NotConverted`, `ShortRedeposit`, `NoPriceGuard`,
   `AmountTooLarge`). Review findings #5 (exit converts fully) and #9 (rebalance re-deposits the principal) were
-  closed by guard checks valued at the TWAP; they are open again and accepted.
+  closed by guard checks valued at the TWAP; they are open again and accepted. Concretely, the validator binds
+  where an exit's, range order's or harvest's swaps go, not that they happen: an empty or dust swap list passes, the
+  account receives the unconverted tokens and the one-shot order is used. lp-auto-txn never sends such a run (a failed
+  swap build retries, then fails the run).
 - The `AutomationPrice` library. The router does the validator call, the spacing and the reference recording itself
   and links no library (23,480 B, 1,096 B margin), so `make verify-v3router` needs no `--libraries`.
 - `UniOracleLib`, `PriceMath`, `PriceConstants`; the adapters' `ensureObservations`, `poolTicks` and
