@@ -67,7 +67,7 @@ abstract contract UniV3FlowBase is RouterTestBase {
         _deployRouter(WETH);
         vm.prank(routerAdmin);
         router.setSwapRouter(UNI_SWAP_ROUTER);
-        adapter = address(new UniV3Adapter(40));
+        adapter = address(new UniV3Adapter());
         _register(NFPM, adapter, address(0));
         coreMint = new CoreMint();
         _registerModule(ICoreMint.swapAndMint.selector, address(coreMint));

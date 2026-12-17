@@ -10,7 +10,6 @@ import {IUniswapV3Pool} from "v3-core/interfaces/IUniswapV3Pool.sol";
 import {RebalanceMath} from "./flows/RebalanceMath.sol";
 import {OrderV6, OrderV6Enums, Condition} from "../../src/router/order/OrderV6.sol";
 import {OrderValidator} from "../../src/router/validator/OrderValidator.sol";
-import {PriceGuard} from "../../src/router/price/PriceGuard.sol";
 import {IOrderValidator} from "../../src/router/interfaces/IOrderValidator.sol";
 import {OrderV6Builder} from "./order/OrderV6Builder.sol";
 import {RouterStorage} from "../../src/router/RouterStorage.sol";
@@ -37,24 +36,16 @@ import {MockSwapRouter} from "./mocks/MockSwapRouter.sol";
 abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
     uint64 internal constant MAX_PLATFORM_FEE_X64 = 18446744073709551; // 0.1% of 2^64
 
-    /// @dev Registers the real validator and price guard, as deployed.
+    /// @dev Registers the real validator, as deployed.
     function _setValidator() internal {
         address validator = address(new OrderValidator(MAX_PLATFORM_FEE_X64));
-        address guard = address(new PriceGuard(200)); // 200 ticks
-        vm.startPrank(routerAdmin);
+        vm.prank(routerAdmin);
         router.setOrderValidator(validator);
-        router.setPriceGuard(guard);
-        vm.stopPrank();
     }
 
     /// @dev A recurring rebalance order, for tests that fail before the validator runs.
     function _order(address nfpm, uint256 tokenId) internal view returns (OrderV6 memory) {
         return _rebalanceOrder(nfpm, tokenId, true);
-    }
-
-    /// @dev Suites with a farm override this to price the farm's reward, which is no pool token.
-    function _rewardRef(OrderV6 memory o, address) internal view virtual returns (OrderV6 memory) {
-        return o;
     }
 
     /// @dev The order a user would have signed for the flow `data` runs: same kind, same destination token, and for a
@@ -80,7 +71,6 @@ abstract contract AutomationOrders is RouterTestBase, OrderV6Builder {
         } else {
             o = _harvestOrder(nfpm, tokenId, abi.decode(data, (HarvestParams)).destToken, false);
         }
-        if (action == AutoAction.AUTO_COMPOUND || action == AutoAction.AUTO_HARVEST) o = _rewardRef(o, nfpm);
     }
 
     /// @dev The operator runs `action` for `account`, under an order for (`nfpm`, `tokenId`) signed by `key`.
@@ -178,9 +168,8 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         p.performanceFeeX64 = PERF_FEE_X64;
     }
 
-    /// @dev `_adjustParams` plus the swap that re-deposits the whole principal, as the backend builds a rebalance (the
-    /// guard refuses one that leaves more than the signed slippage in the wallet). It reads the pool: build it before
-    /// a `vm.prank` / `vm.expectRevert`.
+    /// @dev `_adjustParams` plus the swap that re-deposits the whole principal, as the backend builds a rebalance. It
+    /// reads the pool: build it before a `vm.prank` / `vm.expectRevert`.
     function _balancedAdjust(uint256 tokenId) internal view returns (AdjustRangeParams memory) {
         return _balancedAdjust(tokenId, -199000, -197000);
     }
@@ -479,14 +468,9 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
         _autoWith(alice, NFPM, tokenId, AutoAction.AUTO_COMPOUND, abi.encode(p), order, sig);
     }
 
-    /// @dev Pushes the pool up by buying WETH with `usdc`, lets the 60 s TWAP window pass, and writes an observation
-    /// with a dust swap so the TWAP follows spot (the 11-30 spot-vs-TWAP gate then passes).
+    /// @dev Pushes the pool up by buying WETH with `usdc`.
     function _pushUp(uint256 usdc) internal {
         _poolSwap(trader, USDC, WETH, usdc);
-        vm.warp(block.timestamp + 61);
-        vm.roll(block.number + 1);
-        _poolSwap(trader, USDC, WETH, 10e6);
-        vm.warp(block.timestamp + 61);
     }
 
     function _tickOf(uint160 price) internal pure returns (int24) {
@@ -745,12 +729,6 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         return _tokens3(WETH, USDC_BASE, AERO);
     }
 
-    /// @dev Prices AERO against WETH (the pool with tickSpacing 200) so the validator lets the reward be swapped or paid
-    /// out; the router warms and the guard prices that pool's TWAP.
-    function _rewardRef(OrderV6 memory o, address nfpm) internal pure override returns (OrderV6 memory) {
-        return _withPriceRef(o, AERO, nfpm, WETH, 0, 200);
-    }
-
     function _run(uint256 tokenId, AutoAction action, bytes memory data) internal returns (bytes memory) {
         return _auto(stakerKey, staker, NFPM, tokenId, action, data);
     }
@@ -843,37 +821,6 @@ contract AutomationStakedTest is AeroFarmBase, AutomationOrders {
         (root, seq) = router.lineage(staker, NFPM, m2);
         assertEq(root, r);
         assertEq(seq, 2);
-    }
-
-    /// A staked rebalance whose order prices the emissions (AERO ref): they count as value in, are paid to the wallet
-    /// (AERO is not a pool token, so it is not re-deposited and not in the re-deposit base), and the run passes.
-    function test_auto_adjust_staked_emissionsValued() public {
-        uint256 r = _stakedA();
-        assertGt(_earned(GAUGE_A, staker, r), 0, "emissions accrued");
-        uint256 aero0 = _bal(AERO, staker);
-        bytes memory data = abi.encode(_balancedAdjust(r, POOL_A, TS_A));
-        OrderV6 memory plain = _orderFor(AutoAction.AUTO_ADJUST, NFPM, r, data);
-        uint256 snap = vm.snapshotState();
-        uint256 valueInPlain = _adjustValueIn(r, data, plain);
-        vm.revertToState(snap);
-        uint256 valueInPriced = _adjustValueIn(r, data, _rewardRef(plain, NFPM));
-        assertGt(valueInPriced, valueInPlain, "the emissions are valued");
-        assertGt(_bal(AERO, staker), aero0, "the emissions reach the wallet");
-    }
-
-    /// @dev Runs a rebalance under `o` and returns the guard's `valueIn` (from `ValueChecked`).
-    function _adjustValueIn(uint256 tokenId, bytes memory data, OrderV6 memory o) internal returns (uint256) {
-        (bytes memory order, bytes memory sig) = _signV6(router, stakerKey, o);
-        vm.recordLogs();
-        _autoWith(staker, NFPM, tokenId, AutoAction.AUTO_ADJUST, data, order, sig);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics[0] == keccak256("ValueChecked(address,bytes32,uint256,uint256)")) {
-                (uint256 valueIn,) = abi.decode(logs[i].data, (uint256, uint256));
-                return valueIn;
-            }
-        }
-        revert("no ValueChecked");
     }
 
     function test_auto_exit_staked_toWallet() public {

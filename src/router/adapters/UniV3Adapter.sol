@@ -6,7 +6,6 @@ import "v3-core/interfaces/pool/IUniswapV3PoolImmutables.sol";
 import "v3-periphery/interfaces/INonfungiblePositionManager.sol";
 import {AdapterBase} from "./AdapterBase.sol";
 import {PoolStateLib} from "./PoolStateLib.sol";
-import {UniOracleLib} from "../price/UniOracleLib.sol";
 import {PoolKey, Position} from "../RouterTypes.sol";
 
 /// @notice Adapter for Uniswap-v3-style NFPMs (Uniswap v3, Pancake v3, Sushi v3 and other forks that keep the
@@ -14,13 +13,6 @@ import {PoolKey, Position} from "../RouterTypes.sol";
 /// router's. `mint` approves the NFPM for exactly the amounts offered and resets to 0 afterwards (see `AdapterBase`
 /// for the shared increase/decrease/collect and the delegatecall guard).
 contract UniV3Adapter is AdapterBase {
-    /// @dev Oracle cardinality every pool this adapter serves is grown to (`ceil(1.25 x 60 / blockTime)` per chain).
-    uint16 public immutable observationTarget;
-
-    constructor(uint16 observationTarget_) {
-        observationTarget = observationTarget_;
-    }
-
     function _position(address nfpm, uint256 tokenId) internal view override returns (Position memory p) {
         (,, address token0, address token1, uint24 fee, int24 tickLower, int24 tickUpper, uint128 liquidity,,,,) =
             INonfungiblePositionManager(nfpm).positions(tokenId);
@@ -47,21 +39,6 @@ contract UniV3Adapter is AdapterBase {
 
     function _pool(address nfpm, PoolKey memory key) internal view returns (address) {
         return IUniswapV3Factory(INonfungiblePositionManager(nfpm).factory()).getPool(key.token0, key.token1, key.fee);
-    }
-
-    function ensureObservations(address nfpm, PoolKey calldata key)
-        external
-        payable
-        onlyDelegateCall
-        returns (address pool_, bool ready)
-    {
-        pool_ = _pool(nfpm, key);
-        if (pool_ == address(0)) revert TwapUnavailable(address(0));
-        ready = UniOracleLib.ensure(pool_, observationTarget);
-    }
-
-    function poolTicks(address pool_) external view returns (int24 spot, int24 twap) {
-        return UniOracleLib.ticks(pool_);
     }
 
     function poolState(address nfpm, PoolKey calldata key)

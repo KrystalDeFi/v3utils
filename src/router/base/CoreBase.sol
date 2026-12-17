@@ -5,12 +5,11 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "v3-core/libraries/FullMath.sol";
-import {FeeType, InputTokenParams, PoolKey, SwapParams} from "../RouterTypes.sol";
+import {FeeType, InputTokenParams, SwapParams} from "../RouterTypes.sol";
 import {RouterStorage} from "../RouterStorage.sol";
 import {IRouterErrors} from "../IRouterErrors.sol";
 import {IFarm} from "../interfaces/IFarm.sol";
 import {IAdapter} from "../interfaces/IAdapter.sol";
-import {FlowReport} from "./FlowReport.sol";
 import {NativeCurrency} from "./NativeCurrency.sol";
 
 /// @notice Shared building blocks of every core module: the per-call balance ledger, input pulling, fees, the swap
@@ -269,10 +268,7 @@ abstract contract CoreBase is IRouterErrors {
             uint256 fee = FullMath.mulDiv(amounts[i], feeX64, Q64);
             if (fee > _held(l, tokens[i])) revert AmountError();
             feeTokens[i] = InputTokenParams(tokens[i], fee);
-            if (fee != 0) {
-                _send(tokens[i], feeTaker, fee);
-                FlowReport.fee(tokens[i], fee);
-            }
+            if (fee != 0) _send(tokens[i], feeTaker, fee);
         }
     }
 
@@ -378,13 +374,6 @@ abstract contract CoreBase is IRouterErrors {
                 revert(add(ret, 32), mload(ret))
             }
         }
-    }
-
-    /// @dev Best-effort growth of the pool's oracle history on a user path: `ensureObservations` through the adapter,
-    /// its `ready` result and any failure (no pool, no oracle plugin) ignored, so a user action is never blocked by it.
-    function _bump(address adapter, address nfpm, PoolKey memory key) internal {
-        (bool ok,) = adapter.delegatecall(abi.encodeCall(IAdapter.ensureObservations, (nfpm, key)));
-        ok; // ignored on purpose
     }
 
     // ---------------------------------------------------------------- custody
@@ -508,8 +497,7 @@ abstract contract CoreBase is IRouterErrors {
         return token == address(0) ? address(this).balance : IERC20(token).balanceOf(address(this));
     }
 
-    /// @dev Sends native by call (`NativeTransferFailed()` on failure), ERC20s by `safeTransfer`. Under
-    /// `executeAutomation`, a payment to the run's account is reported (`FlowReport.paid`).
+    /// @dev Sends native by call (`NativeTransferFailed()` on failure), ERC20s by `safeTransfer`.
     function _send(address token, address to, uint256 amount) private {
         if (token == address(0)) {
             (bool ok,) = to.call{value: amount}("");
@@ -517,6 +505,5 @@ abstract contract CoreBase is IRouterErrors {
         } else {
             IERC20(token).safeTransfer(to, amount);
         }
-        FlowReport.paid(to, token, amount);
     }
 }

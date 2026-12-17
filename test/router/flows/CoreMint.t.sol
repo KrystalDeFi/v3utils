@@ -8,8 +8,6 @@ import "v3-periphery/interfaces/ISwapRouter.sol";
 import {V3Utils} from "../../../src/V3Utils.sol";
 import {Common} from "../../../src/Common.sol";
 import {Nfpm} from "../../../src/Nfpm.sol";
-import {UniOracleLib} from "../../../src/router/price/UniOracleLib.sol";
-import {UniV3Adapter} from "../../../src/router/adapters/UniV3Adapter.sol";
 import {ICoreMint} from "../../../src/router/interfaces/ICoreMint.sol";
 import {IRouterErrors} from "../../../src/router/IRouterErrors.sol";
 import {
@@ -21,12 +19,6 @@ import {
     SwapAndMintParams,
     SwapAndIncreaseParams
 } from "../../../src/router/RouterTypes.sol";
-import {IUniswapV3Factory} from "v3-core/interfaces/IUniswapV3Factory.sol";
-import {IUniswapV3Pool} from "v3-core/interfaces/IUniswapV3Pool.sol";
-import "v3-periphery/interfaces/INonfungiblePositionManager.sol";
-import {CoreModify} from "../../../src/router/modules/CoreModify.sol";
-import {ICoreModify} from "../../../src/router/interfaces/ICoreModify.sol";
-import {AdjustRangeParams, MintParams as RMintParams} from "../../../src/router/RouterTypes.sol";
 import {MockGauge} from "../mocks/CoreHarness.sol";
 import {UniV3FlowBase} from "./UniV3FlowBase.sol";
 
@@ -510,122 +502,5 @@ contract CoreMintTest is UniV3FlowBase {
         liquidity = r.liquidity;
         feeWeth = _bal(WETH, legacyFeeTaker);
         feeUsdc = _bal(USDC, legacyFeeTaker);
-    }
-
-    // ------------------------------------------------------------------ user paths grow the pool history
-
-    uint24 internal constant FRESH_FEE = 888;
-
-    /// @dev A new WETH/USDC pool (fee 888, spacing 10) at the live 0.05% pool's price: cardinality 1, next 1.
-    function _freshPool() internal returns (PoolKey memory key, address pool_) {
-        IUniswapV3Factory factory = IUniswapV3Factory(INonfungiblePositionManager(NFPM).factory());
-        vm.prank(factory.owner());
-        factory.enableFeeAmount(FRESH_FEE, 10);
-        key = _key();
-        key.fee = FRESH_FEE;
-        pool_ = factory.createPool(WETH, USDC, FRESH_FEE);
-        (uint160 price,,,,,,) = IUniswapV3Pool(factory.getPool(WETH, USDC, POOL_FEE)).slot0();
-        IUniswapV3Pool(pool_).initialize(price);
-        assertEq(_cardinalityNext(pool_), 1, "fresh pool starts at 1");
-    }
-
-    /// @dev What a user action's bump grows a fresh pool (cardinalityNext 1) to: the target, at most one call's cap.
-    function _firstGrowth() internal view returns (uint16) {
-        uint16 target = UniV3Adapter(adapter).observationTarget();
-        uint16 capped = 1 + UniOracleLib.MAX_GROWTH_PER_CALL;
-        return target < capped ? target : capped;
-    }
-
-    /// @dev Each user action grows the ring by at most the cap, so the first bump on a fresh pool stays cheap and
-    /// later actions carry on to the target.
-    function test_bump_growsAtMostCapPerAction() public {
-        (PoolKey memory key, address pool_) = _freshPool();
-        uint256 tokenId = _directPosition(key);
-        uint16 target = UniV3Adapter(adapter).observationTarget();
-        assertGt(target, 1 + UniOracleLib.MAX_GROWTH_PER_CALL, "fixture target above one call's cap");
-        SwapAndIncreaseParams memory p = _increaseParams(tokenId, alice);
-        vm.prank(alice);
-        router.execute(abi.encodeCall(ICoreMint.swapAndIncrease, (p)));
-        assertEq(_cardinalityNext(pool_), 1 + UniOracleLib.MAX_GROWTH_PER_CALL, "first action");
-        p = _increaseParams(tokenId, alice);
-        vm.prank(alice);
-        router.execute(abi.encodeCall(ICoreMint.swapAndIncrease, (p)));
-        uint16 second = 1 + 2 * UniOracleLib.MAX_GROWTH_PER_CALL;
-        assertEq(_cardinalityNext(pool_), target < second ? target : second, "second action, up to the target");
-    }
-
-    function _cardinalityNext(address pool_) internal view returns (uint16 next) {
-        (,,,, next,,) = IUniswapV3Pool(pool_).slot0();
-    }
-
-    /// @dev Alice's position in `key`'s pool, minted straight on the NFPM (no router, so no bump), router approved.
-    function _directPosition(PoolKey memory key) internal returns (uint256 tokenId) {
-        deal(WETH, alice, IN_WETH);
-        deal(USDC, alice, IN_USDC);
-        vm.startPrank(alice);
-        IERC20(WETH).approve(NFPM, IN_WETH);
-        IERC20(USDC).approve(NFPM, IN_USDC);
-        (tokenId,,,) = INonfungiblePositionManager(NFPM)
-            .mint(
-                INonfungiblePositionManager.MintParams({
-                token0: WETH,
-                token1: USDC,
-                fee: key.fee,
-                tickLower: IN_LOWER,
-                tickUpper: IN_UPPER,
-                amount0Desired: IN_WETH,
-                amount1Desired: IN_USDC,
-                amount0Min: 0,
-                amount1Min: 0,
-                recipient: alice,
-                deadline: block.timestamp
-            })
-            );
-        IERC721(NFPM).setApprovalForAll(address(router), true);
-        vm.stopPrank();
-    }
-
-    function test_mint_bumpsFreshPool() public {
-        (PoolKey memory key, address pool_) = _freshPool();
-        _dealAndApprove(WETH, alice, IN_WETH);
-        _dealAndApprove(USDC, alice, IN_USDC);
-        SwapAndMintParams memory p = _mintParams(
-            IN_LOWER, IN_UPPER, _inputs2(WETH, IN_WETH, USDC, IN_USDC), new SwapParams[](0), PROTOCOL_FEE_X64, 0
-        );
-        p.key = key;
-        _mint(alice, p, 0);
-        assertEq(_cardinalityNext(pool_), _firstGrowth(), "grown by one call's cap");
-    }
-
-    function test_increase_bumpsPool() public {
-        (PoolKey memory key, address pool_) = _freshPool();
-        uint256 tokenId = _directPosition(key);
-        assertEq(_cardinalityNext(pool_), 1, "direct mint does not bump");
-        SwapAndIncreaseParams memory p = _increaseParams(tokenId, alice);
-        vm.prank(alice);
-        router.execute(abi.encodeCall(ICoreMint.swapAndIncrease, (p)));
-        assertEq(_cardinalityNext(pool_), _firstGrowth(), "grown by one call's cap");
-    }
-
-    function test_manualAdjust_bumpsPool() public {
-        _registerModule(ICoreModify.adjustRange.selector, address(new CoreModify()));
-        (PoolKey memory key, address pool_) = _freshPool();
-        uint256 tokenId = _directPosition(key);
-        AdjustRangeParams memory p;
-        p.nfpm = NFPM;
-        p.tokenId = tokenId;
-        p.swaps = new SwapParams[](0);
-        p.mint = RMintParams({tickLower: IN_LOWER, tickUpper: IN_UPPER, minLiquidity: 0, deadline: block.timestamp});
-        vm.prank(alice);
-        router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
-        assertEq(_cardinalityNext(pool_), _firstGrowth(), "grown by one call's cap");
-    }
-
-    /// @dev The bump is best effort: on a pool already at the target it changes nothing and blocks nothing.
-    function test_mint_alreadyGrownPool_noRevert() public {
-        (uint256 tokenId,) = _aliceMints();
-        assertGt(tokenId, 0);
-        (uint256 t2,) = _aliceMints();
-        assertGt(t2, tokenId);
     }
 }

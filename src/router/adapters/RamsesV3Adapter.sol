@@ -5,7 +5,6 @@ import {INonfungiblePositionManager as INfpm} from "../../Nfpm.sol";
 import {PoolKey, Position} from "../RouterTypes.sol";
 import {AdapterBase} from "./AdapterBase.sol";
 import {PoolStateLib} from "./PoolStateLib.sol";
-import {UniOracleLib} from "../price/UniOracleLib.sol";
 
 interface IRamsesNfpm {
     /// @dev The pool deployer (the NFPM has no `factory()`).
@@ -47,14 +46,11 @@ interface IRamsesFactory {
 /// is keyed by `tickSpacing` (the pool must already exist). The NFPM has no `factory()`; the pool is found through
 /// `deployer().RamsesV3Factory().getPool`. `PoolKey.fee` is 0. See `AdapterBase`.
 contract RamsesV3Adapter is AdapterBase {
-    /// @dev Oracle cardinality every pool this adapter serves is grown to (`ceil(1.25 x 60 / blockTime)` per chain).
-    uint16 public immutable observationTarget;
     /// @dev The gauge reward tokens the NFPM claims; zero when the chain's NFPMs have no voter.
     address public immutable ram;
     address public immutable xRam;
 
-    constructor(uint16 observationTarget_, address voter) {
-        observationTarget = observationTarget_;
+    constructor(address voter) {
         ram = voter == address(0) ? address(0) : IRamsesVoter(voter).ram();
         xRam = voter == address(0) ? address(0) : IRamsesVoter(voter).xRam();
     }
@@ -86,21 +82,6 @@ contract RamsesV3Adapter is AdapterBase {
     function _pool(address nfpm, PoolKey memory key) internal view returns (address) {
         address factory = IRamsesDeployer(IRamsesNfpm(nfpm).deployer()).RamsesV3Factory();
         return IRamsesFactory(factory).getPool(key.token0, key.token1, key.tickSpacing);
-    }
-
-    function ensureObservations(address nfpm, PoolKey calldata key)
-        external
-        payable
-        onlyDelegateCall
-        returns (address pool_, bool ready)
-    {
-        pool_ = _pool(nfpm, key);
-        if (pool_ == address(0)) revert TwapUnavailable(address(0));
-        ready = UniOracleLib.ensure(pool_, observationTarget);
-    }
-
-    function poolTicks(address pool_) external view returns (int24 spot, int24 twap) {
-        return UniOracleLib.ticks(pool_);
     }
 
     function poolState(address nfpm, PoolKey calldata key)

@@ -90,21 +90,12 @@ interface IRouterErrors {
     /// @dev A compound of a staked position whose farm cannot compound its rewards (e.g. xAERO off Base).
     error CompoundDisabled();
 
-    // ---- price enforcement
-    /// @dev The pool cannot serve a 60 s TWAP (history too short, no oracle plugin, or no pool).
-    error TwapUnavailable(address pool);
-    /// @dev The pool's oracle is not trusted for automation pricing: an Integral custom pool whose deployer (which picks
-    /// the oracle plugin) is not on the adapter's allowlist. Permanent, unlike `TwapUnavailable` while warming.
-    error UntrustedOracle(address pool);
+    // ---- automation
     /// @dev An automated rebalance of a position that was already rebalanced into a linked child: linking a second
     /// child would fork the chain.
     error AlreadyRebalanced();
-    /// @dev `executeAutomation` with no `PriceGuard` set.
-    error NoPriceGuard();
     /// @dev A recurring rebalance that ran less than its `timeBuffer` (at most 12 h) after the chain's last run.
     error TooSoon();
-    /// @dev A token amount above `type(uint128).max`, which a TWAP quote cannot take.
-    error AmountTooLarge();
 
     // ---- farms
     /// @dev No pool for the key, or the pool's gauge is not one of the farm's gauge factory for this NFPM.

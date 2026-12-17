@@ -19,9 +19,6 @@ interface IOrderValidator {
     error RangeMismatch();
     error ConditionNotMet();
     error NoReferencePrice();
-    error MissingPriceRef(address token);
-    error BadPriceRef();
-    error UnpricedRewardSwap();
 
     /// @param action `AutoAction` as uint8
     /// @param actionData the flow's params struct, ABI-encoded (`AdjustRangeParams`, `DecreaseAndSwapParams`, ...)

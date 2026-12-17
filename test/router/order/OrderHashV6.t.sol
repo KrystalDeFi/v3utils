@@ -3,7 +3,7 @@ pragma solidity ^0.8.0;
 
 import "forge-std/Test.sol";
 import {V3UtilsRouter} from "../../../src/router/V3UtilsRouter.sol";
-import {OrderV6, OrderHashV6, PriceRef} from "../../../src/router/order/OrderV6.sol";
+import {OrderV6, OrderHashV6} from "../../../src/router/order/OrderV6.sol";
 import {OrderV6Builder} from "./OrderV6Builder.sol";
 
 contract OrderHashV6Test is Test, OrderV6Builder {
@@ -97,17 +97,6 @@ contract OrderHashV6Test is Test, OrderV6Builder {
         o.signatureTime = 1070;
         o.expiration = 1071;
         o.nonce = 1072;
-        o.priceRefs = new PriceRef[](2);
-        o.priceRefs[0].token = address(uint160(10485833));
-        o.priceRefs[0].nfpm = address(uint160(10485834));
-        o.priceRefs[0].pairToken = address(uint160(10485835));
-        o.priceRefs[0].fee = 1076;
-        o.priceRefs[0].tickSpacing = 1077;
-        o.priceRefs[1].token = address(uint160(10485838));
-        o.priceRefs[1].nfpm = address(uint160(10485839));
-        o.priceRefs[1].pairToken = address(uint160(10485840));
-        o.priceRefs[1].fee = 1081;
-        o.priceRefs[1].tickSpacing = 1082;
     }
 
     function _digest(OrderV6 memory o) internal pure returns (bytes32) {
@@ -132,7 +121,7 @@ contract OrderHashV6Test is Test, OrderV6Builder {
     }
 
     /// @dev `_fixtureOrder` at the type bounds (negative int160/int256/int64, max uint256/uint160/uint64, int64 max in a
-    /// uint64) with no price refs: `order-v6-large.json`.
+    /// uint64): `order-v6-large.json`.
     function _largeOrder() internal pure returns (OrderV6 memory o) {
         o = _fixtureOrder();
         o.config.rebalanceConfig.rebalanceCondition.sqrtPriceX96 = type(int160).min + 1;
@@ -150,10 +139,9 @@ contract OrderHashV6Test is Test, OrderV6Builder {
         o.chainId = type(int64).min;
         o.nonce = type(uint256).max;
         o.tokenId = 2 ** 96;
-        o.priceRefs = new PriceRef[](0);
     }
 
-    function test_routerDigest_largeValuesNoRefs_matchesFixture() public {
+    function test_routerDigest_largeValues_matchesFixture() public {
         vm.chainId(FIXTURE_CHAIN_ID);
         deployCodeTo("V3UtilsRouter.sol:V3UtilsRouter", FIXTURE_ROUTER);
         string memory json = vm.readFile("test/router/fixtures/order-v6-large.json");
@@ -161,39 +149,6 @@ contract OrderHashV6Test is Test, OrderV6Builder {
         assertEq(_digest(_largeOrder()), expected);
         assertEq(expected, vm.parseJsonBytes32(json, "._expectedDigest"));
         assertEq(V3UtilsRouter(payable(FIXTURE_ROUTER)).hashOrder(abi.encode(_largeOrder())), expected);
-    }
-
-    /// @dev One ref at the type bounds, negative tickSpacing included: `order-v6-neg.json`.
-    function test_routerDigest_negativeTickSpacingRef_matchesFixture() public {
-        vm.chainId(FIXTURE_CHAIN_ID);
-        deployCodeTo("V3UtilsRouter.sol:V3UtilsRouter", FIXTURE_ROUTER);
-        OrderV6 memory o = _largeOrder();
-        o.priceRefs = new PriceRef[](1);
-        o.priceRefs[0] = PriceRef({
-            token: address(uint160(0xa00049)),
-            nfpm: address(uint160(0xa0004a)),
-            pairToken: address(uint160(0xa0004b)),
-            fee: type(uint24).max,
-            tickSpacing: type(int24).min
-        });
-        string memory json = vm.readFile("test/router/fixtures/order-v6-neg.json");
-        bytes32 expected = vm.eip712HashTypedData(json);
-        assertEq(_digest(o), expected);
-        assertEq(expected, vm.parseJsonBytes32(json, "._expectedDigest"));
-        assertEq(V3UtilsRouter(payable(FIXTURE_ROUTER)).hashOrder(abi.encode(o)), expected);
-    }
-
-    function test_hash_bindsPriceRefsOrderAndLength() public pure {
-        OrderV6 memory a = _fixtureOrder();
-        bytes32 base = OrderHashV6.hash(a);
-
-        OrderV6 memory swapped = _fixtureOrder();
-        (swapped.priceRefs[0], swapped.priceRefs[1]) = (swapped.priceRefs[1], swapped.priceRefs[0]);
-        assertTrue(OrderHashV6.hash(swapped) != base);
-
-        OrderV6 memory empty = _fixtureOrder();
-        empty.priceRefs = new PriceRef[](0);
-        assertTrue(OrderHashV6.hash(empty) != base);
     }
 
     function testFuzz_hash_bindsTopLevelFields(uint64 expiration, uint256 nonce, uint256 tokenId) public view {
@@ -227,7 +182,6 @@ contract OrderHashV6Test is Test, OrderV6Builder {
         assertEq(r.signatureTime, uint64(block.timestamp));
         assertEq(r.expiration, 0);
         assertEq(r.nonce, 0);
-        assertEq(r.priceRefs.length, 0);
         assertTrue(r.config.rebalanceConfig.recurring);
         assertEq(r.config.rebalanceConfig.rebalanceAction.maxGasProportionX64, 5534023222112865280);
         assertEq(r.config.rebalanceConfig.rebalanceAction.swapSlippageX64, 92233720368547758);
@@ -247,10 +201,5 @@ contract OrderHashV6Test is Test, OrderV6Builder {
         assertEq(g.orderType, 1);
         assertTrue(g.config.rangeOrderConfig.condition.zeroToOne);
         assertEq(g.config.rangeOrderConfig.action.withdrawSlippageX64, 92233720368547758);
-
-        OrderV6 memory w = _withPriceRef(r, address(1), address(2), address(3), 500, 10);
-        assertEq(w.priceRefs.length, 1);
-        assertEq(w.priceRefs[0].tickSpacing, 10);
-        assertEq(r.priceRefs.length, 0);
     }
 }

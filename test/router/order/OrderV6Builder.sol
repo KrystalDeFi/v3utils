@@ -3,10 +3,10 @@ pragma solidity ^0.8.0;
 
 import "forge-std/Test.sol";
 import {V3UtilsRouter} from "../../../src/router/V3UtilsRouter.sol";
-import {OrderV6, OrderHashV6, OrderV6Enums, PriceRef, Condition} from "../../../src/router/order/OrderV6.sol";
+import {OrderV6, OrderHashV6, OrderV6Enums, Condition} from "../../../src/router/order/OrderV6.sol";
 
 /// @notice Builders for v6 test orders. Every order: chainId = block.chainid, signatureTime = block.timestamp,
-/// expiration = 0, nonce = 0, no priceRefs, every other field zero unless the builder sets it.
+/// expiration = 0, nonce = 0, every other field zero unless the builder sets it.
 abstract contract OrderV6Builder is Test {
     /// @dev 0.3 * 2^64
     uint64 internal constant ORDER_GAS_X64 = 5534023222112865280;
@@ -84,26 +84,6 @@ abstract contract OrderV6Builder is Test {
         o.config.rangeOrderConfig.action.maxGasProportionX64 = ORDER_GAS_X64;
         o.config.rangeOrderConfig.action.swapSlippageX64 = ORDER_SLIPPAGE_X64;
         o.config.rangeOrderConfig.action.withdrawSlippageX64 = ORDER_SLIPPAGE_X64;
-    }
-
-    /// @dev Returns a copy of `o` with one more price ref appended.
-    function _withPriceRef(
-        OrderV6 memory o,
-        address token,
-        address nfpm,
-        address pairToken,
-        uint24 fee,
-        int24 tickSpacing
-    ) internal pure returns (OrderV6 memory) {
-        uint256 n = o.priceRefs.length;
-        PriceRef[] memory refs = new PriceRef[](n + 1);
-        for (uint256 i; i < n; ++i) {
-            refs[i] = o.priceRefs[i];
-        }
-        refs[n] = PriceRef(token, nfpm, pairToken, fee, tickSpacing);
-        OrderV6 memory c = abi.decode(abi.encode(o), (OrderV6)); // deep copy: memory structs alias
-        c.priceRefs = refs;
-        return c;
     }
 
     /// @dev ABI-encodes `o` and signs its EIP-712 digest under `router`'s domain. An unset `account` becomes the

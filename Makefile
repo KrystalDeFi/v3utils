@@ -78,8 +78,7 @@ deploy-everything:
 	make grant-role
 
 # --- V3UtilsRouter (src/router) ---------------------------------------------------------------------
-# Not the generic deploy-%/verify-% rules above: the router links AutomationPrice, which forge deploys with
-# CREATE2, and the rest use plain CREATE. The script
+# Plain CREATE, no linked libraries, so the generic deploy-%/verify-% rules above do not fit. The script
 # deploys the router, CoreMint, CoreModify, the adapters in ADAPTERS and (with AERO_GAUGE_FACTORY) the Aero farm,
 # initializes and registers them in one broadcast, and never locks. FOUNDRY_EVM_VERSION=cancun is needed to
 # simulate against Aero's gauge factory; the verify target runs without it so the explorer gets the real settings.

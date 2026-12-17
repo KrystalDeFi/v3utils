@@ -17,7 +17,6 @@ import {
 import {OrderV6} from "../../src/router/order/OrderV6.sol";
 import {OrderV6Builder} from "./order/OrderV6Builder.sol";
 import {MockOrderValidator} from "./mocks/MockOrderValidator.sol";
-import {MockPriceGuard} from "./mocks/MockPriceGuard.sol";
 import {CoreHarness, MockGauge, MockCustodyFarm, MockCustodyAdapter} from "./mocks/CoreHarness.sol";
 import {MockSwapRouter} from "./mocks/MockSwapRouter.sol";
 import {
@@ -77,7 +76,7 @@ contract CoreBaseTest is Test, OrderV6Builder {
         r = new V3UtilsRouter();
         vm.prank(deployer, deployer);
         r.initialize(admin, operator, withdrawer, address(swapper), feeTaker, weth_, mode);
-        bytes4[11] memory sels = [
+        bytes4[10] memory sels = [
             CoreHarness.flow.selector,
             CoreHarness.receiveAndClose.selector,
             CoreHarness.heldOf.selector,
@@ -87,8 +86,7 @@ contract CoreBaseTest is Test, OrderV6Builder {
             CoreHarness.adjustRange.selector,
             CoreHarness.adapterOf.selector,
             CoreHarness.farmOf.selector,
-            CoreHarness.delegateTo.selector,
-            CoreHarness.takeFeesAutomated.selector
+            CoreHarness.delegateTo.selector
         ];
         vm.startPrank(admin);
         for (uint256 i; i < sels.length; i++) {
@@ -96,7 +94,6 @@ contract CoreBaseTest is Test, OrderV6Builder {
         }
         r.setAutoSelector(uint8(AutoAction.AUTO_ADJUST), CoreHarness.adjustRange.selector);
         r.setOrderValidator(address(new MockOrderValidator()));
-        r.setPriceGuard(address(new MockPriceGuard()));
         vm.stopPrank();
     }
 
@@ -420,39 +417,6 @@ contract CoreBaseTest is Test, OrderV6Builder {
         assertEq(taken[0], 0);
         assertEq(vm.getRecordedLogs().length, 0, "fee 0 emits nothing");
         assertEq(tokenA.balanceOf(feeTaker), 25);
-    }
-
-    /// F2: the fees actually sent to the fee taker are reported (only under executeAutomation, only when non-zero).
-    function test_takeFees_reportsFeesUnderAutomation() public {
-        vm.deal(alice, 100 ether);
-        _approve(tokenA, alice, 100);
-        address[] memory tokens = _addrs(address(tokenA), address(0));
-        InputTokenParams[] memory inputs = new InputTokenParams[](2);
-        inputs[0] = InputTokenParams(address(tokenA), 100);
-        inputs[1] = InputTokenParams(address(0), 4 ether);
-        uint256[] memory amounts = new uint256[](2);
-        amounts[0] = 100;
-        amounts[1] = 4 ether;
-        vm.prank(alice);
-        bytes memory ret = router.execute{value: 4 ether}(
-            abi.encodeCall(CoreHarness.takeFeesAutomated, (tokens, inputs, tokens, amounts, QUARTER_X64))
-        );
-        (address[] memory ft, uint256[] memory fa) = abi.decode(ret, (address[], uint256[]));
-        assertEq(ft.length, 2);
-        assertEq(ft[0], address(tokenA));
-        assertEq(fa[0], 25);
-        assertEq(ft[1], address(0));
-        assertEq(fa[1], 1 ether);
-
-        // fee 0 reports nothing
-        _approve(tokenA, alice, 100);
-        vm.prank(alice);
-        ret = router.execute{value: 4 ether}(
-            abi.encodeCall(CoreHarness.takeFeesAutomated, (tokens, inputs, tokens, amounts, 0))
-        );
-        (ft, fa) = abi.decode(ret, (address[], uint256[]));
-        assertEq(ft.length, 0);
-        assertEq(fa.length, 0);
     }
 
     /// Fees are scoped to the ledger: a fee larger than what the call holds can not dip into the router's balance.

@@ -10,14 +10,14 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {SignatureValidator} from "@krystal/util-contracts/contracts/SignatureValidator.sol";
-import {FeeType, Position, PositionView} from "./RouterTypes.sol";
+import {FeeType, PoolKey, Position, PositionView} from "./RouterTypes.sol";
 import {OrderAuth} from "./base/OrderAuth.sol";
 import {IAdapter} from "./interfaces/IAdapter.sol";
 import {IOrderValidator} from "./interfaces/IOrderValidator.sol";
 import {RouterStorage} from "./RouterStorage.sol";
 import {IRouterErrors} from "./IRouterErrors.sol";
 import {IFarm} from "./interfaces/IFarm.sol";
-import {AutomationPrice} from "./price/AutomationPrice.sol";
+import {OrderV6, OrderV6Enums} from "./order/OrderV6.sol";
 
 /// @notice Fixed (non-upgradeable) entry point for every v3-style position, staked or not; it is the address users
 /// approve on NFPMs and farms. Flows run in modules chosen by selector, by DELEGATECALL, through two entry points:
@@ -32,11 +32,10 @@ import {AutomationPrice} from "./price/AutomationPrice.sol";
 /// OPERATOR_ROLE runs signed orders; WITHDRAWER_ROLE rescues stray assets.
 /// @custom:security ADMIN_ROLE has custody-level power over every approving user's positions until `lock()`, and
 /// DEFAULT_ADMIN_ROLE can grant itself ADMIN_ROLE, so it carries the same power; hold both behind a timelock.
-/// Until `lock()`, the same power covers the swappable `OrderValidator` and `PriceGuard` (a bad one can wave runs
-/// through), the registries and `setFeeTaker`. Under `lock()` an automated run is bound to the signed order: lineage
-/// and supersede decide which order applies, the validator checks its params, the guard values the whole action at a
-/// 60 s TWAP (value out against value in, within the signed slippage), and recurring rebalances are spaced by the
-/// order's `timeBuffer` (capped).
+/// Until `lock()`, the same power covers the swappable `OrderValidator` (a bad one can wave runs through), the
+/// registries and `setFeeTaker`. Under `lock()` an automated run is bound to the signed order: lineage and supersede
+/// decide which order applies, the validator checks its params and trigger, and recurring rebalances are spaced by the
+/// order's `timeBuffer` (capped). Prices are not checked on-chain: swap prices and slippage are the operator's.
 /// A signed v6 order is checked for chain, NFPM, expiry, nonce, signature, cancel and one-shot use here; the action,
 /// tokenId and actionData are checked against it by the staticcalled `OrderValidator`.
 contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Receiver, OrderAuth {
@@ -48,10 +47,11 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     /// @dev The deploying tx.origin: the only address allowed to call `initialize` (front-run guard, as in Common).
     address private immutable _initializer;
 
+    /// @dev 12 h, lp-auto-txn's `maxTimeBuffer`: the most a recurring rebalance's `timeBuffer` spaces its runs.
+    uint64 public constant MAX_TIME_BUFFER = 43200;
+
     bool private _initialized;
 
-    /// @dev The stateless `PriceGuard` `executeAutomation` staticcalls; zero stops automation.
-    address private _priceGuard;
     /// @dev keccak256(abi.encode(account, nfpm, root)) -> time of the last recurring rebalance on that chain.
     mapping(bytes32 => uint64) private _lastRunAt;
 
@@ -63,17 +63,13 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     event FeeTakerSet(address feeTaker);
     event NativeConfigSet(address weth, uint8 nativeMode, uint256 nativeScale);
     event MaxFeeSet(FeeType feeType, uint64 maxFeeX64);
-    event PriceGuardSet(address guard);
-    event ValueChecked(address indexed account, bytes32 indexed digest, uint256 valueIn, uint256 valueOut);
-    /// @dev Emitted by the `AutomationPrice` library (delegatecalled): declared here so the ABI carries it.
-    event TwapWarming(address indexed account, bytes32 indexed digest, address pool);
-
-    /// @dev Emitted by the `AutomationPrice` library (delegatecalled): declared here so the ABI carries it.
+    /// @notice The reference price for `nfpm`'s position `tokenId` was recorded: the pool's spot right after the
+    /// rebalance that minted it, automated (recurring or one-shot) or a user's own linked `adjustRange`.
     event ReferencePriceRecorded(address indexed nfpm, uint256 indexed tokenId, uint160 sqrtPriceX96);
 
-    /// @dev Raised by the order validator and the price guard and bubbled unchanged out of `executeAutomation`: declared
-    /// here (same signatures as `IOrderValidator` / `IPriceGuard`) so the ABI the backend decodes reverts with carries
-    /// them. `ConditionNotMet` is "not triggered", `PriceDeviation` / `ValueLoss` are retried.
+    /// @dev Raised by the order validator and bubbled unchanged out of `executeAutomation`: declared here (same
+    /// signatures as `IOrderValidator`) so the ABI the backend decodes reverts with carries them. `ConditionNotMet` is
+    /// "not triggered".
     error ActionNotAllowed();
     error WrongTarget();
     error EmptyPosition();
@@ -86,15 +82,6 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     error RangeMismatch();
     error ConditionNotMet();
     error NoReferencePrice();
-    error MissingPriceRef(address token);
-    error BadPriceRef();
-    error UnpricedRewardSwap();
-    error PriceDeviation(address pool);
-    error ValueLoss(uint256 valueIn, uint256 valueOut);
-    error GuardMismatch();
-    error InvalidPriceRef();
-    error NotConverted(uint256 valueIn, uint256 unconverted);
-    error ShortRedeposit(uint256 base, uint256 redeposited);
     event LockedForever();
     event CancelOrder(address user, bytes32 hash, bytes signature);
 
@@ -147,7 +134,7 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         // forge-lint: disable-next-line(unsafe-typecast)
         ret = _delegate(bytes4(data), data);
         (address nfpm, uint256 minted) = _linkUserMint(msg.sender);
-        if (minted != 0) AutomationPrice.recordReference(nfpm, minted);
+        if (minted != 0) _recordReference(nfpm, minted);
     }
 
     /// @notice Operator entry point: runs `action` on `account`'s position `tokenId` of `nfpm` under an order `account`
@@ -167,52 +154,51 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         bytes calldata signature
     ) external onlyRole(OPERATOR_ROLE) nonReentrant whenNotPaused returns (bytes memory ret) {
         bool staked = _checkHolder(account, nfpm, tokenId);
-        AutomationPrice.Run memory run;
-        run.digest = _authorize(account, nfpm, tokenId, order, signature);
+        bytes32 digest = _authorize(account, nfpm, tokenId, order, signature);
         _validate(nfpm, tokenId, staked, action, actionData, order);
-        if (!_prepare(run, account, nfpm, tokenId, order)) return ""; // warming: nothing written, nothing run
-        run.pre = AutomationPrice.snapshot(_priceGuard, run.req, order);
+        bytes32 spacingKey = _checkSpacing(account, nfpm, tokenId, order);
         ret = _runFlow(account, nfpm, tokenId, action, actionData);
-        _settle(run, account, nfpm, tokenId, action, order);
-        emit OrderExecuted(account, run.digest, nfpm, tokenId, action);
+        _settle(account, nfpm, tokenId, action, order, digest, spacingKey);
     }
 
-    /// @dev Warms the oracle history of every pool the run is priced on (`TwapWarming` per pool not ready: then
-    /// returns false), builds the guard request and refuses a recurring rebalance that ran less than its `timeBuffer`
-    /// (at most 12 h) ago on the same position chain. Reads only; the first write comes after the flow.
-    function _prepare(
-        AutomationPrice.Run memory run,
-        address account,
-        address nfpm,
-        uint256 tokenId,
-        bytes calldata order
-    ) private returns (bool go) {
-        run.last = _lastRunAt[_spacingKey(account, nfpm, tokenId)];
-        (go, run.req, run.recurring) = AutomationPrice.prepare(account, nfpm, tokenId, order, run);
+    /// @dev A recurring rebalance's spacing is shared by every position of its chain, keyed on the chain's root: it
+    /// reverts `TooSoon` until its `timeBuffer` (at most `MAX_TIME_BUFFER`) has passed since the chain's last recurring
+    /// run. Returns that key, or zero for any other order.
+    function _checkSpacing(address account, address nfpm, uint256 tokenId, bytes calldata order)
+        private
+        view
+        returns (bytes32 key)
+    {
+        OrderV6 memory o = abi.decode(order, (OrderV6));
+        if (o.orderType != OrderV6Enums.ORDER_REBALANCE || !o.config.rebalanceConfig.recurring) return bytes32(0);
+        (uint256 root,) = _lineage(account, nfpm, tokenId);
+        key = keccak256(abi.encode(account, nfpm, root));
+        uint64 last = _lastRunAt[key];
+        uint64 gap = o.config.rebalanceConfig.rebalanceCondition.timeBuffer;
+        if (gap > MAX_TIME_BUFFER) gap = MAX_TIME_BUFFER;
+        // a spacing of seconds to hours is not worth gaming by a validator's timestamp slack
+        // forge-lint: disable-next-line(block-timestamp)
+        if (last != 0 && block.timestamp < uint256(last) + gap) revert TooSoon();
     }
 
-    /// @dev After the flow: the guard's value check (reads `mintedTokenId`, so before `_finish` clears it), the
-    /// spacing record, then the order bookkeeping.
+    /// @dev After the flow: the minted position's reference price (reads `mintedTokenId`, so before `_finish` clears
+    /// it), the spacing record, then the order bookkeeping.
     function _settle(
-        AutomationPrice.Run memory run,
         address account,
         address nfpm,
         uint256 tokenId,
         uint8 action,
-        bytes calldata order
+        bytes calldata order,
+        bytes32 digest,
+        bytes32 spacingKey
     ) private {
-        (uint256 valueIn, uint256 valueOut) = AutomationPrice.check(_priceGuard, run.req, order, run.pre);
+        uint256 minted = RouterStorage.layout().mintedTokenId;
+        if (minted != 0) _recordReference(nfpm, minted);
         // truncation is safe: a timestamp fits 64 bits for the life of the chain
         // forge-lint: disable-next-line(unsafe-typecast)
-        if (run.recurring) _lastRunAt[_spacingKey(account, nfpm, tokenId)] = uint64(block.timestamp);
-        _finish(account, nfpm, tokenId, action, order, run.digest);
-        emit ValueChecked(account, run.digest, valueIn, valueOut);
-    }
-
-    /// @dev A recurring rebalance's spacing is shared by every position of its chain: keyed on the chain's root.
-    function _spacingKey(address account, address nfpm, uint256 tokenId) private view returns (bytes32) {
-        (uint256 root,) = _lineage(account, nfpm, tokenId);
-        return keccak256(abi.encode(account, nfpm, root));
+        if (spacingKey != bytes32(0)) _lastRunAt[spacingKey] = uint64(block.timestamp);
+        _finish(account, nfpm, tokenId, action, order, digest);
+        emit OrderExecuted(account, digest, nfpm, tokenId, action);
     }
 
     /// @dev Records the automation target, delegatecalls the flow mapped to `action` and clears the record.
@@ -276,14 +262,6 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         _checkTarget(validator_);
         _orderValidator = validator_;
         emit OrderValidatorSet(validator_);
-    }
-
-    /// @notice Sets the `PriceGuard` that `executeAutomation` staticcalls; `address(0)` unsets it (and so stops
-    /// automation).
-    function setPriceGuard(address guard_) external onlyRole(ADMIN_ROLE) {
-        _checkTarget(guard_);
-        _priceGuard = guard_;
-        emit PriceGuardSet(guard_);
     }
 
     // ---------------------------------------------------------------- config
@@ -377,10 +355,6 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     function maxFeeX64(FeeType feeType) external view returns (uint64) {
         return RouterStorage.layout().maxFeeX64[uint8(feeType)];
-    }
-
-    function priceGuard() external view returns (address) {
-        return _priceGuard;
     }
 
     /// @notice When the last recurring rebalance ran on `root`'s position chain for `account` (0: never).
@@ -497,7 +471,9 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         if (target != address(0) && target.code.length == 0) revert InvalidTarget();
     }
 
-    /// @dev The order validator's check, through the `AutomationPrice` library (it builds the position view).
+    /// @dev Builds the position view through the NFPM's adapter (delegatecall, as flows do) and `staticcall`s the
+    /// validator with it; a revert bubbles unchanged. `NoOrderValidator` when unset. The view carries the recorded
+    /// reference price of `(nfpm, tokenId)` (0: none) and, when `staked`, the farm's reward token.
     function _validate(
         address nfpm,
         uint256 tokenId,
@@ -506,7 +482,52 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         bytes calldata actionData,
         bytes calldata order
     ) private {
-        AutomationPrice.validate(_orderValidator, nfpm, tokenId, staked, action, actionData, order);
+        if (_orderValidator == address(0)) revert NoOrderValidator();
+        RouterStorage.Layout storage s = RouterStorage.layout();
+        address adapter_ = s.adapter[nfpm];
+        PositionView memory v;
+        v.nfpm = nfpm;
+        v.tokenId = tokenId;
+        v.position = _position(adapter_, nfpm, tokenId);
+        (v.sqrtPriceX96, v.tick, v.tickSpacing) = _poolState(adapter_, nfpm, v.position.key);
+        v.weth = s.weth;
+        v.refSqrtPriceX96 = s.refSqrtPriceX96[keccak256(abi.encode(nfpm, tokenId))];
+        if (staked) v.reward = abi.decode(_delegateTo(s.farm[nfpm], abi.encodeCall(IFarm.rewardToken, ())), (address));
+        (bool ok, bytes memory ret) =
+            _orderValidator.staticcall(abi.encodeCall(IOrderValidator.validate, (action, actionData, order, v)));
+        if (!ok) _bubble(ret);
+    }
+
+    /// @dev Records the pool's spot right after the rebalance that minted `minted` as that position's reference: the
+    /// next run of its chain's recurring order triggers on movement away from it. Every mint the router links into a
+    /// chain records, one-shot and manual ones included: a recurring order signed on an ancestor can reach it, and
+    /// without a record it would revert `NoReferencePrice` on every run.
+    function _recordReference(address nfpm, uint256 minted) private {
+        RouterStorage.Layout storage s = RouterStorage.layout();
+        address adapter_ = s.adapter[nfpm];
+        (uint160 price,,) = _poolState(adapter_, nfpm, _position(adapter_, nfpm, minted).key);
+        s.refSqrtPriceX96[keccak256(abi.encode(nfpm, minted))] = price;
+        emit ReferencePriceRecorded(nfpm, minted, price);
+    }
+
+    function _position(address adapter_, address nfpm, uint256 tokenId) private returns (Position memory) {
+        return abi.decode(_delegateTo(adapter_, abi.encodeCall(IAdapter.position, (nfpm, tokenId))), (Position));
+    }
+
+    function _poolState(address adapter_, address nfpm, PoolKey memory key)
+        private
+        returns (uint160 sqrtPriceX96, int24 tick, int24 tickSpacing)
+    {
+        return abi.decode(
+            _delegateTo(adapter_, abi.encodeCall(IAdapter.poolState, (nfpm, key))), (uint160, int24, int24)
+        );
+    }
+
+    /// @dev DELEGATECALLs an adapter or farm; reverts bubble unchanged.
+    function _delegateTo(address target, bytes memory data) private returns (bytes memory ret) {
+        bool ok;
+        (ok, ret) = target.delegatecall(data);
+        if (!ok) _bubble(ret);
     }
 
     function _bubble(bytes memory ret) private pure {

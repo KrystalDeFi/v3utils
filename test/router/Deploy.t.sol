@@ -7,9 +7,6 @@ import {ICoreMint} from "../../src/router/interfaces/ICoreMint.sol";
 import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
 import {FeeType, AutoAction} from "../../src/router/RouterTypes.sol";
 import {OrderValidator} from "../../src/router/validator/OrderValidator.sol";
-import {PriceGuard} from "../../src/router/price/PriceGuard.sol";
-import {UniV3Adapter} from "../../src/router/adapters/UniV3Adapter.sol";
-import {AerodromeAdapter} from "../../src/router/adapters/AerodromeAdapter.sol";
 import {RouterTestBase} from "./RouterTestBase.sol";
 
 /// @notice Runs the deploy script on a Base fork (cancun: the Aero farm reads the gauge factory).
@@ -44,7 +41,7 @@ contract DeployTest is RouterTestBase {
         _setEnv();
         V3UtilsRouterScript script = new V3UtilsRouterScript();
         script.run();
-        (V3UtilsRouter r,,,, OrderValidator ov, PriceGuard pg) = script.deployed();
+        (V3UtilsRouter r,,,, OrderValidator ov) = script.deployed();
 
         bytes4[6] memory sels = [
             ICoreMint.swapAndMint.selector,
@@ -85,12 +82,6 @@ contract DeployTest is RouterTestBase {
         assertTrue(address(ov) != address(0), "validator deployed");
         assertEq(r.orderValidator(), address(ov), "validator wired");
         assertEq(ov.maxPlatformFeeX64(), 18446744073709551);
-        assertTrue(address(pg) != address(0), "guard deployed");
-        assertEq(r.priceGuard(), address(pg), "guard wired");
-        assertEq(pg.maxDeviationTicks(), 200);
-        // Base: 40 observations on every Uni-like adapter
-        assertEq(UniV3Adapter(r.adapter(UNI_NFPM)).observationTarget(), 40, "uni target");
-        assertEq(AerodromeAdapter(r.adapter(AERO_NFPM)).observationTarget(), 40, "aero target");
         assertFalse(r.locked(), "never locked");
 
         address deployer = vm.addr(DEPLOYER_KEY);
@@ -103,36 +94,7 @@ contract DeployTest is RouterTestBase {
         assertTrue(r.hasRole(r.OPERATOR_ROLE(), makeAddr("dpOperator")));
         assertTrue(r.hasRole(r.WITHDRAWER_ROLE(), makeAddr("dpWithdrawer")));
 
-        _assertUnknownChainNeedsObservationTarget();
         _assertBadConfigsRevert();
-    }
-
-    /// @dev Chains outside the table need OBSERVATION_TARGET in 1..100. Runs inside the Base test (env vars are
-    /// process-wide), on the same fork with the chain id switched; restores Base's id at the end.
-    function _assertUnknownChainNeedsObservationTarget() internal {
-        vm.chainId(4242);
-        vm.setEnv("OBSERVATION_TARGET", "");
-        V3UtilsRouterScript s0 = new V3UtilsRouterScript();
-        vm.expectRevert();
-        s0.run();
-
-        vm.setEnv("OBSERVATION_TARGET", "0");
-        V3UtilsRouterScript s1 = new V3UtilsRouterScript();
-        vm.expectRevert(bytes("OBSERVATION_TARGET must be 1..100"));
-        s1.run();
-
-        vm.setEnv("OBSERVATION_TARGET", "101");
-        V3UtilsRouterScript s2 = new V3UtilsRouterScript();
-        vm.expectRevert(bytes("OBSERVATION_TARGET must be 1..100"));
-        s2.run();
-
-        vm.setEnv("OBSERVATION_TARGET", "100");
-        V3UtilsRouterScript s3 = new V3UtilsRouterScript();
-        s3.run();
-        (V3UtilsRouter r2,,,,,) = s3.deployed();
-        assertEq(UniV3Adapter(r2.adapter(UNI_NFPM)).observationTarget(), 100);
-        vm.setEnv("OBSERVATION_TARGET", "");
-        vm.chainId(8453);
     }
 
     /// @dev Env vars are process-wide and forge runs tests in parallel, so the rejection cases run in the same test

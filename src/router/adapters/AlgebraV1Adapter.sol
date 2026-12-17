@@ -5,7 +5,6 @@ import {INonfungiblePositionManager as INfpm} from "../../Nfpm.sol";
 import {PoolKey, Position} from "../RouterTypes.sol";
 import {AdapterBase} from "./AdapterBase.sol";
 import {PoolStateLib} from "./PoolStateLib.sol";
-import {UniOracleLib} from "../price/UniOracleLib.sol";
 
 interface IAlgebraV1Nfpm {
     function factory() external view returns (address);
@@ -66,25 +65,6 @@ contract AlgebraV1Adapter is AdapterBase {
 
     function _pool(address nfpm, PoolKey memory key) internal view returns (address) {
         return IAlgebraV1Factory(IAlgebraV1Nfpm(nfpm).factory()).poolByPair(key.token0, key.token1);
-    }
-
-    /// @dev Algebra V1 pools keep their own timepoints and grow them on their own: always ready.
-    function ensureObservations(address nfpm, PoolKey calldata key)
-        external
-        payable
-        onlyDelegateCall
-        returns (address pool_, bool ready)
-    {
-        pool_ = _pool(nfpm, key);
-        if (pool_ == address(0)) revert TwapUnavailable(address(0));
-        return (pool_, true);
-    }
-
-    function poolTicks(address pool_) external view returns (int24 spot, int24 twap) {
-        (, spot,) = PoolStateLib.read(pool_, bytes4(keccak256("globalState()")));
-        bool ok;
-        (ok, twap) = UniOracleLib.twapOf(pool_, bytes4(keccak256("getTimepoints(uint32[])")));
-        if (!ok) revert TwapUnavailable(pool_);
     }
 
     function poolState(address nfpm, PoolKey calldata key)

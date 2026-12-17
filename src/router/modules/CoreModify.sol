@@ -16,7 +16,6 @@ import {IAdapter} from "../interfaces/IAdapter.sol";
 import {IFarm} from "../interfaces/IFarm.sol";
 import {CoreBase} from "../base/CoreBase.sol";
 import {RouterStorage} from "../RouterStorage.sol";
-import {FlowReport} from "../base/FlowReport.sol";
 
 /// @notice Flows on an existing position: `decreaseAndSwap` withdraws part or all of it (or only its fees) and swaps
 /// the proceeds, `adjustRange` moves it to a new range, `compound` adds its trading fees back into it and `harvest`
@@ -217,8 +216,6 @@ contract CoreModify is ICoreModify, CoreBase {
         pos = abi.decode(_delegate(t.adapter, abi.encodeCall(IAdapter.position, (nfpm, tokenId))), (Position));
         t.token0 = pos.key.token0;
         t.token1 = pos.key.token1;
-        // a user action grows the pool's oracle history; an automated run does it in `AutomationPrice` instead
-        if (RouterStorage.layout().automationAccount == address(0)) _bump(t.adapter, nfpm, pos.key);
     }
 
     /// @dev Steps 1 of decrease and adjust: locates the position (`NotPositionHolder()` / `FarmUnsupported()` before
@@ -321,8 +318,6 @@ contract CoreModify is ICoreModify, CoreBase {
         returns (uint256[] memory net)
     {
         net = _collect(l, t);
-        FlowReport.earned(t.token0, net[0]); // gross: the price guard counts what the position earned, before fees
-        FlowReport.earned(t.token1, net[1]);
         uint256[] memory perf = _fees(l, t, net, performanceFeeX64, FeeType.PERFORMANCE_FEE);
         uint256[] memory gas = _fees(l, t, net, gasFeeX64, FeeType.GAS_FEE);
         net[0] -= perf[0] + gas[0];

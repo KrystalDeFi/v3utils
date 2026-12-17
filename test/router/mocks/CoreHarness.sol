@@ -72,28 +72,6 @@ contract CoreHarness is CoreBase {
         _close(l, msg.sender);
     }
 
-    /// @dev `takeFees` as under `executeAutomation` (an automation account is recorded), returning the fees reported
-    /// through `FlowReport`; the report arrays are cleared after, as the router does.
-    function takeFeesAutomated(
-        address[] memory candidates,
-        InputTokenParams[] memory inputs,
-        address[] memory tokens,
-        uint256[] memory amounts,
-        uint64 feeX64
-    ) external payable onlyDelegateCall returns (address[] memory feeTokens, uint256[] memory feeAmounts) {
-        RouterStorage.Layout storage s = RouterStorage.layout();
-        s.automationAccount = address(1);
-        Ledger memory l = _open(candidates);
-        _takeInputs(inputs);
-        _takeFees(l, FEE_NFPM, FEE_TOKEN_ID, msg.sender, tokens, amounts, feeX64, FeeType.PROTOCOL_FEE);
-        _close(l, msg.sender);
-        s.automationAccount = address(0);
-        feeTokens = s.feeTokens;
-        feeAmounts = s.feeAmounts;
-        delete s.feeTokens;
-        delete s.feeAmounts;
-    }
-
     /// @dev Takes the caller's position, reports where it sits, then puts it back.
     function takeAndPutBack(address nfpm, uint256 tokenId)
         external
@@ -121,23 +99,6 @@ contract CoreHarness is CoreBase {
 
     function delegateTo(address target, bytes calldata data) external onlyDelegateCall returns (bytes memory) {
         return _delegate(target, data);
-    }
-
-    /// @dev `delegateTo` as under `executeAutomation` (an automation account is recorded), returning what the target
-    /// reported through `FlowReport`; the report arrays are cleared after, as the router does.
-    function delegateReporting(address target, bytes calldata data)
-        external
-        onlyDelegateCall
-        returns (address[] memory tokens, uint256[] memory amounts)
-    {
-        RouterStorage.Layout storage s = RouterStorage.layout();
-        s.automationAccount = address(1);
-        _delegate(target, data);
-        s.automationAccount = address(0);
-        tokens = s.earnedTokens;
-        amounts = s.earnedAmounts;
-        delete s.earnedTokens;
-        delete s.earnedAmounts;
     }
 }
 

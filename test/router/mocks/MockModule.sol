@@ -7,7 +7,6 @@ import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {PoolKey, Position} from "../../../src/router/RouterTypes.sol";
 import {RouterStorage} from "../../../src/router/RouterStorage.sol";
-import {FlowReport} from "../../../src/router/base/FlowReport.sol";
 
 /// @dev Module stand-in, delegatecalled by the router.
 contract MockModule {
@@ -59,13 +58,6 @@ contract MockModule {
         uint256 tokenId;
         bytes32 keyHash;
         uint256 mintNext;
-        bool cold;
-        address earnToken0;
-        uint256 earnAmount0;
-        address earnToken1;
-        uint256 earnAmount1;
-        address feeToken;
-        uint256 feeAmount;
         address mintFromNfpm;
         uint256 mintFromId;
     }
@@ -102,41 +94,6 @@ contract MockModule {
         v.mintFromId = tokenId;
     }
 
-    /// @dev Whether `ensureObservations` reports the TWAP served (default: yes).
-    function setReady(bool ready) external {
-        _view().cold = !ready;
-    }
-
-    /// @dev Two earnings the flow fallback reports, as a real flow does through `FlowReport`.
-    function setEarn(address token0, uint256 amount0, address token1, uint256 amount1) external {
-        ViewStore storage v = _view();
-        v.earnToken0 = token0;
-        v.earnAmount0 = amount0;
-        v.earnToken1 = token1;
-        v.earnAmount1 = amount1;
-    }
-
-    /// @dev One fee the flow fallback reports as sent to the fee taker, as a real flow does through `FlowReport.fee`.
-    function setFee(address token, uint256 amount) external {
-        ViewStore storage v = _view();
-        v.feeToken = token;
-        v.feeAmount = amount;
-    }
-
-    /// @dev Reports one earning directly (to show a user `execute` records nothing).
-    function earn(address token, uint256 amount) external {
-        FlowReport.earned(token, amount);
-    }
-
-    function earnedLengths() external view returns (uint256, uint256) {
-        RouterStorage.Layout storage s = RouterStorage.layout();
-        return (s.earnedTokens.length + s.feeTokens.length, s.earnedAmounts.length + s.feeAmounts.length);
-    }
-
-    function ensureObservations(address, PoolKey calldata) external payable returns (address, bool) {
-        return (address(0xBEEF), !_view().cold);
-    }
-
     function position(address, uint256 tokenId) external view returns (Position memory) {
         ViewStore storage v = _view();
         // the position set, or the one the flow reports as minted (the router reads its pool to record the reference)
@@ -162,9 +119,6 @@ contract MockModule {
             s.mintedFromNfpm = v.mintFromNfpm;
             s.mintedFromTokenId = v.mintFromId;
         }
-        FlowReport.earned(v.earnToken0, v.earnAmount0);
-        FlowReport.earned(v.earnToken1, v.earnAmount1);
-        FlowReport.fee(v.feeToken, v.feeAmount);
         return abi.encode(s.automationAccount, s.automationTarget, data);
     }
 }

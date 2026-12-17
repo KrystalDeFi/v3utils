@@ -346,28 +346,6 @@
         "type": "AutoHarvestConfig"
       }
     ],
-    "PriceRef": [
-      {
-        "name": "token",
-        "type": "address"
-      },
-      {
-        "name": "nfpm",
-        "type": "address"
-      },
-      {
-        "name": "pairToken",
-        "type": "address"
-      },
-      {
-        "name": "fee",
-        "type": "uint24"
-      },
-      {
-        "name": "tickSpacing",
-        "type": "int24"
-      }
-    ],
     "Order": [
       {
         "name": "chainId",
@@ -404,10 +382,6 @@
       {
         "name": "nonce",
         "type": "uint256"
-      },
-      {
-        "name": "priceRefs",
-        "type": "PriceRef[]"
       }
     ]
   },
@@ -555,23 +529,7 @@
     },
     "signatureTime": 1070,
     "expiration": 1071,
-    "nonce": 1072,
-    "priceRefs": [
-      {
-        "token": "0x0000000000000000000000000000000000a00049",
-        "nfpm": "0x0000000000000000000000000000000000a0004a",
-        "pairToken": "0x0000000000000000000000000000000000a0004b",
-        "fee": 1076,
-        "tickSpacing": 1077
-      },
-      {
-        "token": "0x0000000000000000000000000000000000a0004e",
-        "nfpm": "0x0000000000000000000000000000000000a0004f",
-        "pairToken": "0x0000000000000000000000000000000000a00050",
-        "fee": 1081,
-        "tickSpacing": 1082
-      }
-    ]
+    "nonce": 1072
   },
-  "_expectedDigest": "0x9b34132c957d336fecd3232c868a1fe0995e474d979132be14b6df4187886e2d"
+  "_expectedDigest": "0xa96c8d76011f2956162a1ae29326f9dd29c76c441553d78b1882467eb9261892"
 }

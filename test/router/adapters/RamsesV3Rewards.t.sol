@@ -29,7 +29,7 @@ contract RamsesV3RewardsTest is RouterTestBase {
     function setUp() public {
         vm.createSelectFork(vm.envOr("HYPEREVM_RPC_URL", HYPEREVM_RPC_DEFAULT), BLOCK);
         _deployRouter(WHYPE);
-        adapter = new RamsesV3Adapter(40, VOTER);
+        adapter = new RamsesV3Adapter(VOTER);
         _register(NFPM, address(adapter), address(0));
         _registerModule(ICoreModify.decreaseAndSwap.selector, address(new CoreModify()));
         owner = IERC721(NFPM).ownerOf(TOKEN_ID);

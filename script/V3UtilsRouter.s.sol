@@ -14,7 +14,6 @@ import {RamsesV3Adapter, IRamsesVoter} from "../src/router/adapters/RamsesV3Adap
 import {AlgebraIntegralAdapter} from "../src/router/adapters/AlgebraIntegralAdapter.sol";
 import {AeroGaugeFarm} from "../src/router/farms/AeroGaugeFarm.sol";
 import {OrderValidator} from "../src/router/validator/OrderValidator.sol";
-import {PriceGuard} from "../src/router/price/PriceGuard.sol";
 import {AutoAction} from "../src/router/RouterTypes.sol";
 
 /// @notice Deploys V3UtilsRouter, its two modules, the adapters the chain needs and (with AERO_GAUGE_FACTORY) the Aero
@@ -26,20 +25,9 @@ import {AutoAction} from "../src/router/RouterTypes.sol";
 /// once the deployment is checked.
 /// Env (see sample.env): PRIVATE_KEY, ADMIN, OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER, NATIVE_WETH, NATIVE_MODE
 /// (0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1, aerodrome, ramses or integral)
-/// OBSERVATION_TARGET (only on chains outside the built-in table: 1, 10, 56, 137, 999, 8453, 42161; 1..100), RAMSES_VOTER
-/// (only with a `ramses` NFPM: the voter its NFPM claims gauge rewards through, 0 for none),
-/// INTEGRAL_CUSTOM_DEPLOYERS (optional, up to 4: Integral custom-pool deployers whose pools automation may price;
-/// unset, only default pools are), and optionally
-/// AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
+/// RAMSES_VOTER (only with a `ramses` NFPM: the voter its NFPM claims gauge rewards through, 0 for none), and
+/// optionally AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
 /// is registered on every `aerodrome` NFPM).
-/// @dev The built-in observation targets: ceil(1.25 x 60 s / block time), block time floored at 1 s (see
-/// `V3UtilsRouterScript._observationTarget`). 0 for a chain outside the table.
-function builtInObservationTarget(uint256 chainId) pure returns (uint16) {
-    if (chainId == 1) return 8;
-    if (chainId == 10 || chainId == 137 || chainId == 8453) return 40;
-    if (chainId == 56 || chainId == 42161 || chainId == 999) return 75;
-    return 0;
-}
 
 contract V3UtilsRouterScript is Script {
     struct Deployment {
@@ -48,7 +36,6 @@ contract V3UtilsRouterScript is Script {
         CoreModify coreModify;
         AeroGaugeFarm farm;
         OrderValidator orderValidator;
-        PriceGuard priceGuard;
     }
 
     struct Aero {
@@ -60,15 +47,11 @@ contract V3UtilsRouterScript is Script {
     uint256 internal constant KIND_AERODROME = 2;
     /// @dev Platform fee cap (0.1%) the validator adds to a signed gas-proportion cap; see the order-validation spec.
     uint64 internal constant MAX_PLATFORM_FEE_X64 = 18446744073709551;
-    /// @dev Price guard: 200 ticks (about 2%) spot-vs-TWAP.
-    int24 internal constant MAX_DEVIATION_TICKS = 200;
 
     /// @dev Set by `run`, read back by tests.
     Deployment public deployed;
     /// @dev Resolved before the broadcast starts, so a bad config fails with nothing sent.
-    uint16 internal observationTarget;
     address internal ramsesVoter;
-    address[] internal integralDeployers;
 
     function run() external returns (Deployment memory d) {
         uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
@@ -96,10 +79,7 @@ contract V3UtilsRouterScript is Script {
         );
         (address[] memory nfpms, string[] memory kinds) = _parseAdapters(vm.envString("ADAPTERS"));
 
-        observationTarget = _observationTarget();
         ramsesVoter = _ramsesVoter(kinds);
-        integralDeployers = vm.envOr("INTEGRAL_CUSTOM_DEPLOYERS", ",", new address[](0));
-        require(integralDeployers.length <= 4, "INTEGRAL_CUSTOM_DEPLOYERS: at most 4");
 
         vm.startBroadcast(deployerPrivateKey);
 
@@ -114,8 +94,6 @@ contract V3UtilsRouterScript is Script {
         _registerModules(d);
         d.orderValidator = new OrderValidator(MAX_PLATFORM_FEE_X64);
         d.router.setOrderValidator(address(d.orderValidator));
-        d.priceGuard = new PriceGuard(MAX_DEVIATION_TICKS);
-        d.router.setPriceGuard(address(d.priceGuard));
         _registerAdapters(d, nfpms, kinds, aero);
 
         if (admin != deployer) {
@@ -132,7 +110,6 @@ contract V3UtilsRouterScript is Script {
         console.log("CoreMint:", address(d.coreMint));
         console.log("CoreModify:", address(d.coreModify));
         console.log("OrderValidator:", address(d.orderValidator));
-        console.log("PriceGuard:", address(d.priceGuard));
         if (address(d.farm) != address(0)) console.log("AeroGaugeFarm:", address(d.farm));
         console.log("Not locked: call lock() once the deployment is checked.");
     }
@@ -174,25 +151,11 @@ contract V3UtilsRouterScript is Script {
     }
 
     function _deployAdapter(uint256 k) internal returns (address) {
-        uint16 target = observationTarget;
-        if (k == 0) return address(new UniV3Adapter(target));
+        if (k == 0) return address(new UniV3Adapter());
         if (k == 1) return address(new AlgebraV1Adapter());
-        if (k == KIND_AERODROME) return address(new AerodromeAdapter(target));
-        if (k == 3) return address(new RamsesV3Adapter(target, ramsesVoter));
-        return address(new AlgebraIntegralAdapter(integralDeployers));
-    }
-
-    /// @dev Observation cardinality the Uni-like adapters grow a pool's ring to: ceil(1.25 x 60 s / block time), with
-    /// the block time floored at 1 s, since a pool writes at most one observation per block timestamp (whole
-    /// seconds). So 75 slots cover the 60 s window on any chain, sub-second ones included. Per-chain table; others
-    /// from OBSERVATION_TARGET (must be set, 1..100). Each new slot costs about 22k gas, paid by the user actions and
-    /// warming runs on the pool, at most `UniOracleLib.MAX_GROWTH_PER_CALL` slots each.
-    function _observationTarget() internal view returns (uint16) {
-        uint16 builtIn = builtInObservationTarget(block.chainid);
-        if (builtIn != 0) return builtIn;
-        uint256 t = vm.envUint("OBSERVATION_TARGET"); // reverts when unset
-        require(t >= 1 && t <= 100, "OBSERVATION_TARGET must be 1..100");
-        return uint16(t);
+        if (k == KIND_AERODROME) return address(new AerodromeAdapter());
+        if (k == 3) return address(new RamsesV3Adapter(ramsesVoter));
+        return address(new AlgebraIntegralAdapter());
     }
 
     /// @dev RAMSES_VOTER must be set (0 allowed) when a `ramses` NFPM is listed, so its gauge rewards are not

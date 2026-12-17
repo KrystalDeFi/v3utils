@@ -346,28 +346,6 @@
         "type": "AutoHarvestConfig"
       }
     ],
-    "PriceRef": [
-      {
-        "name": "token",
-        "type": "address"
-      },
-      {
-        "name": "nfpm",
-        "type": "address"
-      },
-      {
-        "name": "pairToken",
-        "type": "address"
-      },
-      {
-        "name": "fee",
-        "type": "uint24"
-      },
-      {
-        "name": "tickSpacing",
-        "type": "int24"
-      }
-    ],
     "Order": [
       {
         "name": "chainId",
@@ -404,10 +382,6 @@
       {
         "name": "nonce",
         "type": "uint256"
-      },
-      {
-        "name": "priceRefs",
-        "type": "PriceRef[]"
       }
     ]
   },
@@ -555,8 +529,7 @@
     },
     "signatureTime": 1070,
     "expiration": 1071,
-    "nonce": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
-    "priceRefs": []
+    "nonce": "115792089237316195423570985008687907853269984665640564039457584007913129639935"
   },
-  "_expectedDigest": "0x25e408d6db631cf6cfe51c9a66639bb10157a83f706256f31f94938bf6e9e350"
+  "_expectedDigest": "0x2a5d5f971c2c6000827973114909f9c9c123c4a9c4a1e8bfa1d95c872493fefd"
 }

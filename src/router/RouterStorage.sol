@@ -44,25 +44,11 @@ library RouterStorage {
         /// @dev The tokenId an `adjustRange` flow minted (under `executeAutomation` or `execute`); the router reads it,
         /// then clears it.
         uint256 mintedTokenId;
-        /// @dev What the flow earned under `executeAutomation` (trading fees collected, farm emissions paid), reported
-        /// through `FlowReport`; the router passes both to the price guard, then deletes them.
-        address[] earnedTokens;
-        uint256[] earnedAmounts;
-        /// @dev The fees the flow actually sent to the fee taker under `executeAutomation`, reported through
-        /// `FlowReport.fee`; the price guard credits the fee taker's balance gain only up to these. Deleted after.
-        address[] feeTokens;
-        uint256[] feeAmounts;
         /// @dev The pool's sqrtPriceX96 right after the rebalance that minted a position, by
-        /// `keccak256(abi.encode(nfpm, mintedTokenId))`; 0 = no record. Written by `AutomationPrice`: after an
-        /// automated rebalance (recurring or one-shot, behind the spot-vs-TWAP gate), and after a user's own
-        /// `execute(adjustRange)` that the router links into the caller's chain, which nothing checks against the TWAP.
+        /// `keccak256(abi.encode(nfpm, mintedTokenId))`; 0 = no record. Written by the router after an automated
+        /// rebalance (recurring or one-shot) and after a user's own `execute(adjustRange)` that it links into the
+        /// caller's chain.
         mapping(bytes32 => uint160) refSqrtPriceX96;
-        /// @dev What the flow paid the account under `executeAutomation` (router transfers to it, and farm payouts made
-        /// straight to it), reported through `FlowReport.paid`; the price guard credits the account's balance gain
-        /// only up to these. Deleted after.
-        address[] paidTokens;
-        uint256[] paidAmounts;
-        // ---- per-call flow state (appended)
         /// @dev The position a user's own `adjustRange` (under `execute`) replaced: `mintedTokenId` came from
         /// `(mintedFromNfpm, mintedFromTokenId)`. The router links the minted position into the caller's chain of it,
         /// then clears all three. Not written under `executeAutomation`, where the router knows the target itself.

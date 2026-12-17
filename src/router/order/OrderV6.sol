@@ -100,11 +100,8 @@ bytes32 constant OrderConfig_TYPEHASH = keccak256(
     "OrderConfig(RebalanceConfig rebalanceConfig,RangeOrderConfig rangeOrderConfig,AutoCompoundConfig autoCompoundConfig,AutoExitConfig autoExitConfig,AutoHarvestConfig autoHarvestConfig)AutoCompoundAction(uint64 maxGasProportionX64,uint64 poolSlippageX64,uint64 swapSlippageX64)AutoCompoundCondition(uint8 type,FeeBasedCondition feeBasedCondition,TimeBasedCondition timeBasedCondition)AutoCompoundConfig(AutoCompoundCondition condition,AutoCompoundAction action)AutoExitAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 liquiditySlippageX64,bool withdrawOnly,address tokenOutAddress)AutoExitConfig(Condition condition,AutoExitAction action)AutoHarvestAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 liquiditySlippageX64,bool keepAsPaid,address tokenOutAddress)AutoHarvestConfig(uint8 type,AutoCompoundCondition condition,AutoHarvestAction action)Condition(uint8 type,int160 sqrtPriceX96,uint64 timeBuffer,TickOffsetCondition tickOffsetCondition,PriceOffsetCondition priceOffsetCondition,TokenRatioCondition tokenRatioCondition)FeeBasedCondition(int256 minFeeEarnedUsdX64)PriceOffsetAction(uint32 baseToken,uint160 lowerOffsetSqrtPriceX96,uint160 upperOffsetSqrtPriceX96)PriceOffsetCondition(uint32 baseToken,uint256 gteOffsetSqrtPriceX96,uint256 lteOffsetSqrtPriceX96)RangeOrderAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 withdrawSlippageX64)RangeOrderCondition(bool zeroToOne)RangeOrderConfig(RangeOrderCondition condition,RangeOrderAction action)RebalanceAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 liquiditySlippageX64,uint8 gteType,TickOffsetAction tickOffsetGteAction,PriceOffsetAction priceOffsetGteAction,TokenRatioAction tokenRatioGteAction,uint8 lteType,TickOffsetAction tickOffsetLteAction,PriceOffsetAction priceOffsetLteAction,TokenRatioAction tokenRatioLteAction)RebalanceConfig(Condition rebalanceCondition,RebalanceAction rebalanceAction,bool compoundFees,bool recurring)TickOffsetAction(uint32 tickLowerOffset,uint32 tickUpperOffset)TickOffsetCondition(uint32 gteTickOffset,uint32 lteTickOffset)TimeBasedCondition(int256 intervalInSecond)TokenRatioAction(uint32 tickWidth,int256 token0RatioX64)TokenRatioCondition(int256 lteToken0RatioX64,int256 gteToken0RatioX64)"
 );
 
-bytes32 constant PriceRef_TYPEHASH =
-    keccak256("PriceRef(address token,address nfpm,address pairToken,uint24 fee,int24 tickSpacing)");
-
 bytes32 constant Order_TYPEHASH = keccak256(
-    "Order(int64 chainId,address account,address nfpmAddress,uint256 tokenId,uint8 orderType,OrderConfig config,uint64 signatureTime,uint64 expiration,uint256 nonce,PriceRef[] priceRefs)AutoCompoundAction(uint64 maxGasProportionX64,uint64 poolSlippageX64,uint64 swapSlippageX64)AutoCompoundCondition(uint8 type,FeeBasedCondition feeBasedCondition,TimeBasedCondition timeBasedCondition)AutoCompoundConfig(AutoCompoundCondition condition,AutoCompoundAction action)AutoExitAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 liquiditySlippageX64,bool withdrawOnly,address tokenOutAddress)AutoExitConfig(Condition condition,AutoExitAction action)AutoHarvestAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 liquiditySlippageX64,bool keepAsPaid,address tokenOutAddress)AutoHarvestConfig(uint8 type,AutoCompoundCondition condition,AutoHarvestAction action)Condition(uint8 type,int160 sqrtPriceX96,uint64 timeBuffer,TickOffsetCondition tickOffsetCondition,PriceOffsetCondition priceOffsetCondition,TokenRatioCondition tokenRatioCondition)FeeBasedCondition(int256 minFeeEarnedUsdX64)OrderConfig(RebalanceConfig rebalanceConfig,RangeOrderConfig rangeOrderConfig,AutoCompoundConfig autoCompoundConfig,AutoExitConfig autoExitConfig,AutoHarvestConfig autoHarvestConfig)PriceOffsetAction(uint32 baseToken,uint160 lowerOffsetSqrtPriceX96,uint160 upperOffsetSqrtPriceX96)PriceOffsetCondition(uint32 baseToken,uint256 gteOffsetSqrtPriceX96,uint256 lteOffsetSqrtPriceX96)PriceRef(address token,address nfpm,address pairToken,uint24 fee,int24 tickSpacing)RangeOrderAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 withdrawSlippageX64)RangeOrderCondition(bool zeroToOne)RangeOrderConfig(RangeOrderCondition condition,RangeOrderAction action)RebalanceAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 liquiditySlippageX64,uint8 gteType,TickOffsetAction tickOffsetGteAction,PriceOffsetAction priceOffsetGteAction,TokenRatioAction tokenRatioGteAction,uint8 lteType,TickOffsetAction tickOffsetLteAction,PriceOffsetAction priceOffsetLteAction,TokenRatioAction tokenRatioLteAction)RebalanceConfig(Condition rebalanceCondition,RebalanceAction rebalanceAction,bool compoundFees,bool recurring)TickOffsetAction(uint32 tickLowerOffset,uint32 tickUpperOffset)TickOffsetCondition(uint32 gteTickOffset,uint32 lteTickOffset)TimeBasedCondition(int256 intervalInSecond)TokenRatioAction(uint32 tickWidth,int256 token0RatioX64)TokenRatioCondition(int256 lteToken0RatioX64,int256 gteToken0RatioX64)"
+    "Order(int64 chainId,address account,address nfpmAddress,uint256 tokenId,uint8 orderType,OrderConfig config,uint64 signatureTime,uint64 expiration,uint256 nonce)AutoCompoundAction(uint64 maxGasProportionX64,uint64 poolSlippageX64,uint64 swapSlippageX64)AutoCompoundCondition(uint8 type,FeeBasedCondition feeBasedCondition,TimeBasedCondition timeBasedCondition)AutoCompoundConfig(AutoCompoundCondition condition,AutoCompoundAction action)AutoExitAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 liquiditySlippageX64,bool withdrawOnly,address tokenOutAddress)AutoExitConfig(Condition condition,AutoExitAction action)AutoHarvestAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 liquiditySlippageX64,bool keepAsPaid,address tokenOutAddress)AutoHarvestConfig(uint8 type,AutoCompoundCondition condition,AutoHarvestAction action)Condition(uint8 type,int160 sqrtPriceX96,uint64 timeBuffer,TickOffsetCondition tickOffsetCondition,PriceOffsetCondition priceOffsetCondition,TokenRatioCondition tokenRatioCondition)FeeBasedCondition(int256 minFeeEarnedUsdX64)OrderConfig(RebalanceConfig rebalanceConfig,RangeOrderConfig rangeOrderConfig,AutoCompoundConfig autoCompoundConfig,AutoExitConfig autoExitConfig,AutoHarvestConfig autoHarvestConfig)PriceOffsetAction(uint32 baseToken,uint160 lowerOffsetSqrtPriceX96,uint160 upperOffsetSqrtPriceX96)PriceOffsetCondition(uint32 baseToken,uint256 gteOffsetSqrtPriceX96,uint256 lteOffsetSqrtPriceX96)RangeOrderAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 withdrawSlippageX64)RangeOrderCondition(bool zeroToOne)RangeOrderConfig(RangeOrderCondition condition,RangeOrderAction action)RebalanceAction(uint64 maxGasProportionX64,uint64 swapSlippageX64,uint64 liquiditySlippageX64,uint8 gteType,TickOffsetAction tickOffsetGteAction,PriceOffsetAction priceOffsetGteAction,TokenRatioAction tokenRatioGteAction,uint8 lteType,TickOffsetAction tickOffsetLteAction,PriceOffsetAction priceOffsetLteAction,TokenRatioAction tokenRatioLteAction)RebalanceConfig(Condition rebalanceCondition,RebalanceAction rebalanceAction,bool compoundFees,bool recurring)TickOffsetAction(uint32 tickLowerOffset,uint32 tickUpperOffset)TickOffsetCondition(uint32 gteTickOffset,uint32 lteTickOffset)TimeBasedCondition(int256 intervalInSecond)TokenRatioAction(uint32 tickWidth,int256 token0RatioX64)TokenRatioCondition(int256 lteToken0RatioX64,int256 gteToken0RatioX64)"
 );
 
 struct TickOffsetCondition {
@@ -244,14 +241,6 @@ struct OrderConfig {
     AutoHarvestConfig autoHarvestConfig;
 }
 
-struct PriceRef {
-    address token;
-    address nfpm;
-    address pairToken;
-    uint24 fee;
-    int24 tickSpacing;
-}
-
 struct OrderV6 {
     int64 chainId;
     address account;
@@ -262,19 +251,9 @@ struct OrderV6 {
     uint64 signatureTime;
     uint64 expiration;
     uint256 nonce;
-    PriceRef[] priceRefs;
 }
 
 library OrderHashV6 {
-    /// @dev EIP-712 array rule: keccak256 of the concatenated element hashes.
-    function _hashRefs(PriceRef[] memory refs) private pure returns (bytes32) {
-        bytes memory packed;
-        for (uint256 i; i < refs.length; ++i) {
-            packed = abi.encodePacked(packed, hash(refs[i]));
-        }
-        return keccak256(packed);
-    }
-
     function hash(TickOffsetCondition memory o) internal pure returns (bytes32) {
         return keccak256(abi.encode(TickOffsetCondition_TYPEHASH, o.gteTickOffset, o.lteTickOffset));
     }
@@ -434,10 +413,6 @@ library OrderHashV6 {
         );
     }
 
-    function hash(PriceRef memory o) internal pure returns (bytes32) {
-        return keccak256(abi.encode(PriceRef_TYPEHASH, o.token, o.nfpm, o.pairToken, o.fee, o.tickSpacing));
-    }
-
     function hash(OrderV6 memory o) internal pure returns (bytes32) {
         return keccak256(
             abi.encode(
@@ -450,8 +425,7 @@ library OrderHashV6 {
                 hash(o.config),
                 o.signatureTime,
                 o.expiration,
-                o.nonce,
-                _hashRefs(o.priceRefs)
+                o.nonce
             )
         );
     }
