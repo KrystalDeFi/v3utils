@@ -78,31 +78,32 @@ deploy-everything:
 	make grant-role
 
 # --- V3UtilsRouter (src/router) ---------------------------------------------------------------------
-# One run deploys to every chain in CHAINS; what each chain gets is in script/V3UtilsRouterConfig.sol. Nothing is sent
+# One run deploys to every chain in CHAINS; what each chain gets is in script/config/v3router.json. Nothing is sent
 # unless all of them simulate cleanly. The deployer holds no role at the end (the Safe is admin), and the router has the
-# same address on every chain, as long as DEPLOYER is the same wallet.
-#   make dryrun-v3router CHAINS=8453,10 DEPLOYER=0x...               simulate (no transactions, no key)
-#   make deploy-v3router CHAINS=8453,10 DEPLOYER=0x... ACCOUNT=name  deploy; asks for the keystore password once.
-#                                                                    Safe to rerun: it finishes what is missing
-#   make check-v3router  CHAINS=8453,10 DEPLOYER=0x...               compare the live routers with the config, roles
-#                                                                    included; run it before the Safe calls lock()
-#   make verify-v3router CHAINS=8453,10 DEPLOYER=0x...               verify every contract on the explorers
+# same address on every chain.
+#   make dryrun-v3router CHAINS=8453,10               simulate (no transactions, no key)
+#   make deploy-v3router CHAINS=8453,10 ACCOUNT=name  deploy with that keystore, which must be the config's deployer; asks
+#                                                     for its password once. Safe to rerun: it finishes what is missing
+#   make check-v3router  CHAINS=8453,10               compare the live routers with the config, roles included; run it
+#                                                     before the Safe calls lock()
+#   make verify-v3router CHAINS=8453,10               verify every contract on the explorers
+# The deploy passes --start-fresh because the script reads from the chain what is missing; forge would otherwise refuse to
+# rerun after an interrupted broadcast.
 # Needs RPC_<chainId> for each chain (see sample.env). FORGE_FLAGS passes anything else to the deploy, e.g.
 # FORGE_FLAGS="--with-gas-price 20gwei".
 .PHONY: dryrun-v3router deploy-v3router check-v3router verify-v3router v3router-args
 V3ROUTER_SCRIPT = FOUNDRY_PROFILE=v3router forge script script/V3UtilsRouter.s.sol:V3UtilsRouterScript
 v3router-args:
 	@test -n "$(CHAINS)" || { echo "set CHAINS, e.g. CHAINS=8453,10"; exit 1; }
-	@test -n "$(DEPLOYER)" || { echo "set DEPLOYER to the deployer wallet's address"; exit 1; }
 dryrun-v3router: v3router-args
-	$(V3ROUTER_SCRIPT) --sig 'run(uint256[])' '[$(CHAINS)]' --sender $(DEPLOYER)
+	$(V3ROUTER_SCRIPT) --sig 'run(uint256[])' '[$(CHAINS)]'
 deploy-v3router: v3router-args
 	@test -n "$(ACCOUNT)" || { echo "set ACCOUNT to the deployer's keystore name (cast wallet list)"; exit 1; }
-	$(V3ROUTER_SCRIPT) --sig 'run(uint256[])' '[$(CHAINS)]' --sender $(DEPLOYER) --account $(ACCOUNT) --broadcast --slow $(FORGE_FLAGS)
+	$(V3ROUTER_SCRIPT) --sig 'run(uint256[])' '[$(CHAINS)]' --account $(ACCOUNT) --broadcast --slow --start-fresh $(FORGE_FLAGS)
 check-v3router: v3router-args
-	$(V3ROUTER_SCRIPT) --sig 'check(uint256[],address)' '[$(CHAINS)]' $(DEPLOYER)
+	$(V3ROUTER_SCRIPT) --sig 'check(uint256[])' '[$(CHAINS)]'
 verify-v3router: v3router-args
-	@out=$$($(V3ROUTER_SCRIPT) --sig 'verify(uint256[],address)' '[$(CHAINS)]' $(DEPLOYER)) || { echo "$$out"; exit 1; }; \
+	@out=$$($(V3ROUTER_SCRIPT) --sig 'verify(uint256[])' '[$(CHAINS)]') || { echo "$$out"; exit 1; }; \
 	printf '%s\n' "$$out" | sed -n 's/^ *\(forge verify-contract\)/\1/p' | { rc=0; while IFS= read -r cmd; do \
 		echo "$$cmd"; FOUNDRY_PROFILE=v3router sh -c "$$cmd" </dev/null || rc=1; \
 	done; exit $$rc; }

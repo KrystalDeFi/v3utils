@@ -20,7 +20,7 @@ interface ISafe {
     function getThreshold() external view returns (uint256);
 }
 
-/// @notice Deploys V3UtilsRouter to any number of chains in one run, from `V3UtilsRouterConfig`. Use the Makefile
+/// @notice Deploys V3UtilsRouter to any number of chains in one run, from `config/v3router.json`. Use the Makefile
 /// targets (dryrun/deploy/check/verify-v3router), which set the build profile the router's address depends on.
 ///
 /// Per chain: deploys the router, modules, adapters and Aero farm, initializes, registers, gives OPERATOR_ROLE to the
@@ -47,19 +47,22 @@ contract V3UtilsRouterScript is Script {
 
     // ---------------------------------------------------------------- entry points
 
-    /// @notice Deploys to `chainIds` as the `--sender` wallet.
+    /// @notice Deploys to `chainIds` as the configured deployer. forge sets msg.sender to the signing wallet, or to its
+    /// default sender in a dry run without one.
     function run(uint256[] calldata chainIds) external {
-        require(msg.sender != DEFAULT_SENDER, "pass the deployer with --sender");
+        address deployer = Config.deployer(Config.load());
+        require(msg.sender == deployer || msg.sender == DEFAULT_SENDER, "the signer is not the configured deployer");
         _requireRouterCode();
         _requireUnique(chainIds);
         for (uint256 i = 0; i < chainIds.length; i++) {
             _fork(chainIds[i]);
-            deploy(chainIds[i], msg.sender);
+            deploy(chainIds[i], deployer);
         }
     }
 
-    /// @notice Read-only: reverts unless the live router `deployer` deployed matches the config on every chain.
-    function check(uint256[] calldata chainIds, address deployer) external {
+    /// @notice Read-only: reverts unless the live router matches the config on every chain.
+    function check(uint256[] calldata chainIds) external {
+        address deployer = Config.deployer(Config.load());
         _requireRouterCode();
         for (uint256 i = 0; i < chainIds.length; i++) {
             _fork(chainIds[i]);
@@ -69,7 +72,8 @@ contract V3UtilsRouterScript is Script {
     }
 
     /// @notice Prints one `forge verify-contract` command per contract and chain. The API key stays a shell variable.
-    function verify(uint256[] calldata chainIds, address deployer) external view {
+    function verify(uint256[] calldata chainIds) external view {
+        address deployer = Config.deployer(Config.load());
         _requireRouterCode();
         for (uint256 i = 0; i < chainIds.length; i++) {
             _printVerify(chainIds[i], deployer);
@@ -306,7 +310,7 @@ contract V3UtilsRouterScript is Script {
 
     /// @dev Overridden by tests.
     function _config(uint256 chainId) internal view virtual returns (Config.Chain memory) {
-        return Config.get(chainId);
+        return Config.chain(Config.load(), chainId);
     }
 
     /// @dev The RPC is keyed by chain id, and the node must agree.

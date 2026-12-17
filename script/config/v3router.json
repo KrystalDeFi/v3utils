@@ -1,0 +1,70 @@
+{
+  "deployer": "0x9E97A40996c749C8C86F16b4F412dD96467da69C",
+  "defaults": {
+    "admin": "0x9A99252A76f7B40Cbf2002a8dB2977C85fA306DF",
+    "withdrawer": "0x9A99252A76f7B40Cbf2002a8dB2977C85fA306DF",
+    "operators": [
+      "0x4b82847C82087ea19418beD079966810f64f39f4",
+      "0x9729585607568Dcbf1f5f3802AfBf5B221702932"
+    ],
+    "feeTaker": "0x8E2A9D954e7c88a00d3571EeaB3d5E733a309426",
+    "nativeMode": "wrapped",
+    "nfpms": {
+      "0x4857DB576eE0e45F10525eC59527BfD10beeC60b": "aerodrome"
+    },
+    "aeroGaugeFactory": "0xf437f62053ACB121665b8fDBfeA8F214FB8E589d",
+    "aeroCompound": false,
+    "verifier": "etherscan",
+    "verifierUrl": ""
+  },
+  "chains": {
+    "1": {
+      "name": "ethereum",
+      "swapRouter": "0x70270C228c5B4279d1578799926873aa72446CcD",
+      "weth": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+      "aeroRewardToken": "0x9e148C5716b5aAdCFD3B71cEAE9EE7a9e22C29E2"
+    },
+    "10": {
+      "name": "optimism",
+      "swapRouter": "0xf6f2dafa542FefAae22187632Ef30D2dAa252b4e",
+      "weth": "0x4200000000000000000000000000000000000006",
+      "aeroRewardToken": "0xbdEaeA5205d16f34Cb40038052d91235D87B4C54"
+    },
+    "4663": {
+      "name": "robinhood",
+      "swapRouter": "0xeC04bAb6F0Fa7068a2eCD17EC70AA99b09e814b8",
+      "weth": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
+      "aeroRewardToken": "0x9e148C5716b5aAdCFD3B71cEAE9EE7a9e22C29E2",
+      "verifier": "blockscout",
+      "verifierUrl": "https://robinhoodchain.blockscout.com/api/"
+    },
+    "5042": {
+      "name": "arc",
+      "swapRouter": "0x38b8b1BdF0dBB2E53c83A4cd6397837eF05F4364",
+      "weth": "0x3600000000000000000000000000000000000000",
+      "nativeMode": "enshrined",
+      "aeroRewardToken": "0x20077cC0d5E385A0Fe9C91bbC7DC744f51559307"
+    },
+    "8453": {
+      "name": "base",
+      "swapRouter": "0x6fD481970744F9Bc0044a81859FD92431a2Dd67D",
+      "weth": "0x4200000000000000000000000000000000000006",
+      "aeroRewardToken": "0x3f5bF3EdAc59d650D8fDf9657a71F2f904A3a4Ee",
+      "aeroCompound": true
+    },
+    "42161": {
+      "name": "arbitrum",
+      "swapRouter": "0x864F01c5E46b0712643B956BcA607bF883e0dbC5",
+      "weth": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+      "aeroRewardToken": "0x436a085B2751cB87db270FFa66f8d698F87bEC82"
+    },
+    "99901": {
+      "name": "elysium",
+      "swapRouter": "0xbb3E4dFFcfa7079d0720BaB5792FF464259A4637",
+      "weth": "0xbA876237B0F021A6c6D852d6c26E107997cC5E81",
+      "aeroRewardToken": "0x9e148C5716b5aAdCFD3B71cEAE9EE7a9e22C29E2",
+      "verifier": "custom",
+      "verifierUrl": "https://elysium.kinetiq.xyz/explorer/api"
+    }
+  }
+}

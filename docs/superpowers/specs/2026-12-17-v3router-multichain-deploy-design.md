@@ -21,8 +21,12 @@ the AccessManager variant (#67).
 
 ## Design
 
-- **Config:** `script/V3UtilsRouterConfig.sol`, one entry per chain. It starts with the seven Aero chains (1, 10, 4663,
-  5042, 8453, 42161, 99901) and the Aero NFPM only. RPC URLs (`RPC_<chainId>`) and API keys stay in the environment.
+- **Config:** `script/config/v3router.json` holds everything that is not a secret: the deployer, the `defaults`, and one
+  entry per chain that overrides them. It starts with the seven Aero chains (1, 10, 4663, 5042, 8453, 42161, 99901) and
+  the Aero NFPM only. `script/V3UtilsRouterConfig.sol` only reads it, and refuses unknown keys, missing values and wrong
+  address checksums. RPC URLs (`RPC_<chainId>`) and API keys stay in `.env`.
+- **Deployer:** fixed in the config, because it is part of the router's address. A deploy signed by another wallet is
+  refused.
 - **Roles** (the user's decision):
 
   | Role | Holder |

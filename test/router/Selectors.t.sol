@@ -115,7 +115,7 @@ contract SelectorsTest is Test {
     }
 
     /// @dev Measured on deployed code (immutables included), which is what the 24,576-byte limit applies to; the
-    /// default profile has no `fs_permissions`, so `out/*.json` is not read here. `linkReferences` is checked with
+    /// default profile may not read `out/`, so `out/*.json` is not used here. `linkReferences` is checked with
     /// `jq '.bytecode.linkReferences' out/<C>.sol/<C>.json` (all `{}`).
     function test_sizes() public {
         _assertSize("V3UtilsRouter", address(new V3UtilsRouter(address(0x1))).code.length);
