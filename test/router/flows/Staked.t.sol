@@ -188,6 +188,50 @@ contract StakedTest is AeroFarmBase {
         _assertStaked(GAUGE_A, staker, tokenId);
     }
 
+    // ------------------------------------------------------------------ killed gauge: no GaugeNotLive
+
+    function test_killedGauge_partialDecrease_restakes() public {
+        uint256 tokenId = _stakedA();
+        uint128 l0 = _liq(tokenId);
+        _clearEmissionCap(GAUGE_A);
+        _decrease(staker, tokenId, l0 / 3, WETH);
+        assertEq(_liq(tokenId), l0 - l0 / 3, "liquidity removed");
+        _assertStaked(GAUGE_A, staker, tokenId);
+    }
+
+    function test_killedGauge_increase_restakes() public {
+        uint256 tokenId = _stakedA();
+        uint128 l0 = _liq(tokenId);
+        _clearEmissionCap(GAUGE_A);
+        SwapAndIncreaseParams memory p = _increaseParams(tokenId, 0.5 ether, 1_000e6);
+        vm.prank(staker);
+        router.execute(abi.encodeCall(ICoreMint.swapAndIncrease, (p)));
+        assertGt(_liq(tokenId), l0, "liquidity added");
+        _assertStaked(GAUGE_A, staker, tokenId);
+    }
+
+    function test_killedGauge_adjustRange_restakes() public {
+        uint256 tokenId = _stakedA();
+        _clearEmissionCap(GAUGE_A);
+        AdjustRangeParams memory p = _adjustParams(tokenId, POOL_A, TS_A);
+        vm.prank(staker);
+        bytes memory ret = router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
+        (uint256 newId,) = abi.decode(ret, (uint256, uint128));
+        _assertStaked(GAUGE_A, staker, newId);
+    }
+
+    function test_killedGauge_compound_restakes() public {
+        uint256 tokenId = _stakedA();
+        uint256 net = _earned(GAUGE_A, staker, tokenId);
+        net -= _fee(net, PERF_FEE_X64);
+        SwapParams[] memory swaps = new SwapParams[](2);
+        swaps[0] = _mockStep(AERO, net / 3, WETH, 0.0003 ether);
+        swaps[1] = _mockStep(AERO, net / 3, USDC_BASE, 1e6);
+        _clearEmissionCap(GAUGE_A);
+        assertGt(_compound(staker, _compoundParams(tokenId, swaps)), 0, "liquidity added");
+        _assertStaked(GAUGE_A, staker, tokenId);
+    }
+
     // ------------------------------------------------------------------ adjustRange
 
     function test_adjustRange_staked_newNftStaked_oldToWallet() public {

@@ -42,10 +42,13 @@ interface ITestGauge {
 }
 
 interface ITestGaugeFactory {
+    function clearEmissionCap(address gauge) external;
+    function emissionCap(address gauge) external view returns (uint128);
     function effectivePenaltyConfig(address gauge) external view returns (uint256 minStakeBlocks, uint256 penaltyRate);
 }
 
 interface ITestLeafVoter {
+    function getRoleMembers(bytes32 role) external view returns (address[] memory);
     function isActivated(address gauge) external view returns (bool);
 }
 
@@ -183,9 +186,17 @@ abstract contract AeroFarmBase is RouterTestBase {
         vm.warp(block.timestamp + 2 * (minStakeBlocks + 1000));
     }
 
-    /// @dev The voter reports `gauge` dead (killed).
+    /// @dev The voter reports `gauge` as not activated. Aero's kill does not do this: see `_clearEmissionCap`.
     function _killGauge(address gauge) internal {
         vm.mockCall(LEAF_VOTER, abi.encodeCall(ITestLeafVoter.isActivated, (gauge)), abi.encode(false));
+    }
+
+    /// @dev Kills `gauge` as Aero does: its emergency council clears the emission cap. The gauge stays activated.
+    function _clearEmissionCap(address gauge) internal {
+        address council = ITestLeafVoter(LEAF_VOTER).getRoleMembers(keccak256("EMERGENCY_COUNCIL_ROLE"))[0];
+        vm.prank(council);
+        ITestGaugeFactory(GAUGE_FACTORY).clearEmissionCap(gauge);
+        assertEq(ITestGaugeFactory(GAUGE_FACTORY).emissionCap(gauge), 0, "killed");
     }
 
     // ------------------------------------------------------------------ flow calls
