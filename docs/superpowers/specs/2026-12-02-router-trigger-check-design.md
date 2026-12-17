@@ -6,6 +6,12 @@ Status: draft 2026-12-02, awaiting approval. Branch `feat/v3-router-enforcement`
 (see §4 below for what replaces it). Nothing is deployed yet and lp-auto-txn has no v6 integration yet, so the order
 typehash, router storage and backend contract can all still change.
 
+> **2026-12-16:** the 11-30 price layer is removed (11-25 §11). This spec's checks are unchanged, but the
+> `AutomationPrice` library is gone: the router builds the position view, calls the validator and records the
+> reference itself (`_validate`, `_recordReference`). The spot-vs-TWAP gate and value check this spec leans on below
+> no longer exist, so a pushed spot is bounded by nothing on-chain: it can make a trigger pass early, and it can
+> skew a recorded reference.
+
 Scope (*my call*): this plan builds the contract side (§6) and the Go-generated parity vectors (§9). The backend items
 in §8 are requirements recorded for the lp-auto-txn v6 integration, which does not exist yet; they are not built here.
 

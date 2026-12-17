@@ -1,7 +1,8 @@
 # V3UtilsRouter: on-chain order validation (order v6, position lineage, OrderValidator)
 
-Status: approved 2026-11-25; §3's price non-goal and §6.5's "not checked: slippage, timeBuffer" are superseded by
-`2026-11-30-router-price-enforcement-design.md` (TWAP-priced whole-action value check, revised 2026-12-01). Branch `feat/v3-router` (PR #65, draft). Extends
+Status: approved 2026-11-25. §3's price non-goal was superseded by `2026-11-30-router-price-enforcement-design.md`
+(TWAP-priced whole-action value check) on 2026-12-01, and **is back in force since 2026-12-16**, when that layer was
+removed (§11). Of §6.5's "not checked", `timeBuffer` is now checked as spacing between recurring rebalances (§11). Branch `feat/v3-router` (PR #65, draft). Extends
 `2026-11-18-v3utils-router-design.md` (the router spec); section refs like "router §6.2" point there.
 
 ## 1. Intent
@@ -328,11 +329,11 @@ range-calculation test vectors (`util.go` tests) into the validator tests.
 
 Branch `feat/v3-router-enforcement`. Test run at the end of the branch: 474 tests passed, 0 failed, 0 skipped (474 total tests), 38 suites (`FOUNDRY_EVM_VERSION=cancun forge test`); router suite 398 passed (`--match-path "test/router/**"`).
 
-**Type strings.** The final v6 EIP-712 types (17 structs plus `PriceRef[] priceRefs` on `Order`, `uint64` slippages and
-`timeBuffer`) are in `test/router/fixtures/order-v6.json` (`types`, a sample `message` and `_expectedDigest`); the
-fixture is the contract with the FE and lp-auto-txn. Domain unchanged: `V3UtilsRouter` / `1` / chainId / router.
-`Order(int64 chainId,address account,address nfpmAddress,uint256 tokenId,uint8 orderType,OrderConfig config,uint64 signatureTime,uint64 expiration,uint256 nonce,PriceRef[] priceRefs)` (`account` since f5599ea);
-`PriceRef(address token,address nfpm,address pairToken,uint24 fee,int24 tickSpacing)`.
+**Type strings.** The final v6 EIP-712 types (17 structs, `uint64` slippages and `timeBuffer`) are in
+`test/router/fixtures/order-v6.json` (`types`, a sample `message` and `_expectedDigest`); the fixture is the contract
+with the FE and lp-auto-txn. Domain unchanged: `V3UtilsRouter` / `1` / chainId / router.
+`Order(int64 chainId,address account,address nfpmAddress,uint256 tokenId,uint8 orderType,OrderConfig config,uint64 signatureTime,uint64 expiration,uint256 nonce)`
+(`account` since f5599ea; `PriceRef[] priceRefs` removed 2026-12-16, §11).
 
 **Storage.** Router-own regular storage, in order (`forge inspect V3UtilsRouter storageLayout`):
 
@@ -344,9 +345,11 @@ fixture is the contract with the FE and lp-auto-txn. Domain unchanged: `V3UtilsR
 | 6 | `_orderValidator` | `OrderAuth`; set by ADMIN until `lock()` |
 | 7 | `_link` (key => `Link{uint224 root; uint32 seq}`) | key = keccak(account, nfpm, tokenId) |
 | 8 | `_latest` (key => uint96 `(seq << 64) OR signatureTime`) | key = keccak(account, nfpm, root, orderType, recurringOnly) (flag added 2026-12-11, §6.4) |
-| 9-10 | `_initialized` + `_priceGuard`, `_lastRunAt` | price enforcement, see its spec |
+| 9-10 | `_initialized`, `_lastRunAt` | recurring spacing (§11) |
 
-`RouterStorage` appends: `mintedTokenId`, then (price spec) `earnedTokens`, `earnedAmounts`. Nothing reordered.
+`RouterStorage` appends: `mintedTokenId`, `refSqrtPriceX96` (12-02 spec), `mintedFromNfpm`, `mintedFromTokenId`. The
+price layer's `earned*` / `fee*` / `paid*` lists were removed on 2026-12-16 (nothing is deployed, so no slot is
+reserved for them).
 
 **Sizes** (`forge build --sizes`, runtime bytes; limit 24,576): V3UtilsRouter 24,554 (22 B margin), CoreMint 14,875,
 CoreModify 16,345, OrderValidator 10,949, PriceGuard 13,042, AutomationPrice 7,760, UniV3Adapter 9,312,
@@ -362,8 +365,8 @@ check; see its §11): exit 916,444; compound 1,021,791; rebalance up to 1,303,25
 **Deviations from this spec.**
 - `weth` reaches the validator as `PositionView.weth` (appended after `reward`), not as a `validate()` argument or
   validator immutable: no signature change, one router storage read.
-- The validator also requires `PriceRef`s for the order's tokens (and refuses `token == address(0)`, `BadPriceRef`),
-  and keeps unpriced rewards unswapped (`UnpricedRewardSwap`): added by the price-enforcement work.
+- *(Removed 2026-12-16 with the price layer.)* The validator required `PriceRef`s for the order's tokens and kept
+  unpriced rewards unswapped (`MissingPriceRef`, `BadPriceRef`, `UnpricedRewardSwap`).
 - Link packs `root` as `uint224` and `latest` as a `uint96` (the spec left packing to the builder); `OrderAuth` lives
   in `src/router/base/OrderAuth.sol`.
 - The `mintedTokenId` gate is unobservable in tests (`execute` clears it anyway), and the fork `_assertRecordCleared`
@@ -374,7 +377,47 @@ check; see its §11): exit 916,444; compound 1,021,791; rebalance up to 1,303,25
   a recurring order on it can mint a second child with the same `(root, 1)`, and an order later signed on one child
   then passes on the other. The "no forks" assumption in §6.3 holds only without refills. Correction (final review):
   the account is not the only one who can refill: NFPM `increaseLiquidity` is permissionless, so anyone can. Still
-  harmless value-wise: the fork child is dust, spacing shares the root's clock, and the price guard bounds each run.
-  Fix option: refuse AUTO_ADJUST on a position that already has a linked child.
+  harmless value-wise: the fork child is dust and spacing shares the root's clock. Fixed since (f87172e): a
+  position with a linked child refuses AUTO_ADJUST (`AlreadyRebalanced`).
 - A future `signatureTime` can block later re-signs (signer-only harm).
 - `@custom:security` lists in `OrderAuth` lack lineage/supersede; `TokenIdTooLarge` lacks `@dev`.
+
+## 11. Price layer removed (2026-12-16)
+
+User decision, 2026-12-16: keep the order verification on-chain and drop the price-impact / TWAP verification of
+`2026-11-30-router-price-enforcement-design.md`. §3's non-goal holds again: swap prices and slippage are the
+operator's, and the signed `swapSlippageX64` / `liquiditySlippageX64` are not enforced on-chain.
+
+**Kept.** Everything in this spec (order v6, lineage, supersede, one-shot, the validator) plus what later work added
+to it: the trigger check at execution and the recorded reference price (`2026-12-02-router-trigger-check-design.md`),
+the review fixes (`EmptyPosition`, `NotFullExit` with `type(uint128).max`, `destToken` binding, `AlreadyRebalanced`,
+`beforeCustody`, the killed-gauge fallback, the ENSHRINED fixes) and the recurring-rebalance spacing: a recurring
+rebalance reverts `TooSoon` until its signed `timeBuffer`, capped at `MAX_TIME_BUFFER` (12 h), has passed since its
+chain's last recurring run (`lastRunAt`). The spacing needs no price, and without a value check it is the main limit
+on how often an operator can churn a position.
+
+**Removed.**
+- `PriceGuard`, `IPriceGuard`, `setPriceGuard` / `priceGuard()`, `ValueChecked`, and the guard errors
+  (`PriceDeviation`, `ValueLoss`, `GuardMismatch`, `InvalidPriceRef`, `NotConverted`, `ShortRedeposit`, `NoPriceGuard`,
+  `AmountTooLarge`). Review findings #5 (exit converts fully) and #9 (rebalance re-deposits the principal) were
+  closed by guard checks valued at the TWAP; they are open again and accepted.
+- The `AutomationPrice` library. The router does the validator call, the spacing and the reference recording itself
+  and links no library (23,480 B, 1,096 B margin), so `make verify-v3router` needs no `--libraries`.
+- `UniOracleLib`, `PriceMath`, `PriceConstants`; the adapters' `ensureObservations`, `poolTicks` and
+  `observationTarget` constructor arg; the oracle-history growth on user and automated paths (`TwapWarming`); the
+  deploy script's observation table and `OBSERVATION_TARGET`.
+- `PriceRef[] priceRefs` in the signed `Order` (the type string above; the FE and lp-auto-txn sign the new one) and the
+  validator's `MissingPriceRef` / `BadPriceRef` / `UnpricedRewardSwap`: an exit or harvest may pay out any signed token,
+  and a farm reward may be swapped.
+- `FlowReport` and its `RouterStorage` lists (`earned*`, `fee*`, `paid*`), which only fed the guard.
+- `AlgebraIntegralAdapter`'s custom-deployer allowlist (`INTEGRAL_CUSTOM_DEPLOYERS`, `UntrustedOracle`): it existed
+  because a custom pool's deployer picks the oracle plugin. Integral custom pools (THENA custom, Blackhole CL) can be
+  automated again, and Blackhole no longer fails closed for want of an oracle.
+
+**Consequences.**
+- A compromised operator can again lose value through swaps it routes, up to whatever `amountOutMin` it sets (§3).
+  The order checks still bind which order runs, on which position, with which fees, output token and range shape.
+- The trigger check and the recorded reference read spot, now with no spot-vs-TWAP gate around them: a pushed spot
+  can make a trigger pass early or skew the next reference (12-02 spec, header note).
+- Backend: no `TwapWarming` handling and no per-block retry of `PriceDeviation` / `ValueLoss`; `priceRefs` is not signed.
+- Gas: the price layer cost about 0.38M per automated run (12-11 fork traces); the new figures are not measured yet.

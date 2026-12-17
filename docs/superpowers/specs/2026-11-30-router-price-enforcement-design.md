@@ -1,5 +1,13 @@
 # V3UtilsRouter: price enforcement (TWAP-priced whole-action value check)
 
+> **Superseded 2026-12-16: removed from the branch.** User decision: keep order verification on-chain and drop the
+> price-impact / TWAP verification. Nothing in this spec is built any more: no `PriceGuard`, no `AutomationPrice`
+> library, no `UniOracleLib`, no oracle-history growth (`ensureObservations`, `TwapWarming`, `OBSERVATION_TARGET`), no
+> `priceRefs` in the signed order, no `FlowReport` lists, no `NotConverted` / `ShortRedeposit`, and no Integral
+> custom-deployer allowlist. The only part that survived is §6.6's recurring-rebalance spacing (`TooSoon`,
+> `lastRunAt`, `MAX_TIME_BUFFER` = 12 h), which now lives in the router. The as-built record is 11-25 §11. Kept as
+> history.
+
 Status: approved 2026-12-01, TWAP only (the 11-30 draft used a signed-price service with a TWAP
 backstop; §5 records why it was dropped). Branch `feat/v3-router-enforcement` (stacked on PR #65). Revises
 `2026-11-25-router-order-validation-design.md` ("the 11-25 spec"); section refs like "11-25 §6.5" point there. Nothing
