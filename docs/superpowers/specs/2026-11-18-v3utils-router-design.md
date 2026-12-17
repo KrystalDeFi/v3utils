@@ -439,9 +439,9 @@ What changed from the spec while building it (all within §9, or called out as a
   adapter and farm function is `payable`, because a delegatecall keeps the flow's `msg.value`, and `onlyDelegateCall`
   (the farm's reads too, since the final review; only its immutable config getters answer a direct call).
 - **Holder check** is `ownerOf` first, then the farm's `isStakedBy`, so a reverting farm never blocks a wallet holder.
-- **Deploy script** (`script/V3UtilsRouter.s.sol`): the deployer is the first admin (registration needs ADMIN_ROLE and
-  only tx.origin can initialize), then grants both admin roles to `ADMIN` and renounces them in the same broadcast. It
-  never locks. Verify and size checks: `make verify-v3router`, `Selectors.t.sol::test_sizes`.
+- **Deploy script** (`script/V3UtilsRouter.s.sol`): multichain and CREATE2; see
+  `2026-12-17-v3router-multichain-deploy-design.md`. The constructor takes the only address that may initialize (it was
+  tx.origin). The script never locks. Size checks: `Selectors.t.sol::test_sizes`.
 
 **Ledger rules (CoreBase)**
 - `amountIn` above what the call holds reverts `AmountError`; a swap's `tokenOut` must already be tracked

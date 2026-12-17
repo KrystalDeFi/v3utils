@@ -118,7 +118,7 @@ contract SelectorsTest is Test {
     /// default profile has no `fs_permissions`, so `out/*.json` is not read here. `linkReferences` is checked with
     /// `jq '.bytecode.linkReferences' out/<C>.sol/<C>.json` (all `{}`).
     function test_sizes() public {
-        _assertSize("V3UtilsRouter", address(new V3UtilsRouter()).code.length);
+        _assertSize("V3UtilsRouter", address(new V3UtilsRouter(address(0x1))).code.length);
         _assertSize("CoreMint", address(new CoreMint()).code.length);
         _assertSize("CoreModify", address(new CoreModify()).code.length);
         _assertSize("UniV3Adapter", address(new UniV3Adapter()).code.length);

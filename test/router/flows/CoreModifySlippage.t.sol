@@ -116,7 +116,7 @@ contract CoreModifySlippageTest is Test {
         address adapter = address(new ShortPayAdapter(pool, LIQUIDITY, GROSS0, GROSS1));
 
         vm.prank(deployer, deployer);
-        router = new V3UtilsRouter();
+        router = new V3UtilsRouter(deployer);
         vm.prank(deployer, deployer);
         router.initialize(
             admin,

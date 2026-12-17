@@ -14,162 +14,393 @@ import {RamsesV3Adapter} from "../src/router/adapters/RamsesV3Adapter.sol";
 import {AlgebraIntegralAdapter} from "../src/router/adapters/AlgebraIntegralAdapter.sol";
 import {AeroGaugeFarm} from "../src/router/farms/AeroGaugeFarm.sol";
 import {AutoAction} from "../src/router/RouterTypes.sol";
+import {V3UtilsRouterConfig as Config} from "./V3UtilsRouterConfig.sol";
 
-/// @notice Deploys V3UtilsRouter, its two modules, the adapters the chain needs and (with AERO_GAUGE_FACTORY) the Aero
-/// gauge farm; initializes the router and registers every module selector, automation action, adapter and farm in one
-/// broadcast. Plain CREATE (the init args differ per chain); the deployer EOA is tx.origin, so it may call `initialize`.
-/// The deployer is the temporary admin (registration needs ADMIN_ROLE): it initializes with itself as admin, registers,
-/// then grants DEFAULT_ADMIN_ROLE + ADMIN_ROLE to ADMIN and renounces both, all in the same broadcast, so it holds no
-/// role once the script ends (when ADMIN is the deployer itself, it keeps them). It never calls `lock()`: lock by hand
-/// once the deployment is checked.
-/// Env (see sample.env): PRIVATE_KEY, ADMIN, OPERATOR, WITHDRAWER, SWAP_ROUTER, FEE_TAKER, NATIVE_WETH, NATIVE_MODE
-/// (0 WRAPPED, 1 ENSHRINED), ADAPTERS (`nfpm:kind,nfpm:kind`; kind is uni, algebrav1, aerodrome, ramses or integral)
-/// and optionally AERO_GAUGE_FACTORY, AERO_REWARD_TOKEN, AERO_COMPOUND_ENABLED (set the first two together; the farm
-/// is registered on every `aerodrome` NFPM).
+interface ISafe {
+    function getThreshold() external view returns (uint256);
+}
+
+/// @notice Deploys V3UtilsRouter to any number of chains in one run, from `V3UtilsRouterConfig`. Use the Makefile
+/// targets (dryrun/deploy/check/verify-v3router), which set the build profile the router's address depends on.
+///
+/// Per chain: deploys the router, modules, adapters and Aero farm, initializes, registers, gives OPERATOR_ROLE to the
+/// configured operators and DEFAULT_ADMIN_ROLE + ADMIN_ROLE to the Safe, then the deployer renounces both. The deployer
+/// is admin only in between (registration needs ADMIN_ROLE) and holds no role at the end. Never calls `lock()`.
+///
+/// Everything is CREATE2 through the canonical factory, so the router has one address on every chain, and a rerun skips
+/// what is already there: after a run that stopped halfway, run it again. forge simulates every chain before it sends
+/// anything, so a failed requirement on any chain means no transaction on all of them.
 contract V3UtilsRouterScript is Script {
     struct Deployment {
         V3UtilsRouter router;
-        CoreMint coreMint;
-        CoreModify coreModify;
-        AeroGaugeFarm farm;
+        address coreMint;
+        address coreModify;
+        address[] adapters; // parallel to the config's nfpms
+        address farm; // zero when the chain has none
     }
 
-    struct Aero {
-        address gaugeFactory;
-        address rewardToken;
-        bool compoundEnabled;
-    }
+    bytes32 public constant SALT = keccak256("krystal.V3UtilsRouter");
+    /// @dev keccak256 of the router's creation code (without the constructor argument) under [profile.v3router]. It
+    /// fixes the address, so a source or build change fails here instead of silently moving the router on the next
+    /// chain. Update it only before the first deployment, or to move to a new address on purpose.
+    bytes32 public constant ROUTER_CODE_HASH = 0x4180d97ee799a5164b6d0c8b72d10c1aac53a8e2a5ba89509519d80c5358af62;
 
-    uint256 internal constant KIND_AERODROME = 2;
+    // ---------------------------------------------------------------- entry points
 
-    /// @dev Set by `run`, read back by tests.
-    Deployment public deployed;
-
-    function run() external returns (Deployment memory d) {
-        uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
-        address admin = _required("ADMIN");
-        address operator = _required("OPERATOR");
-        address withdrawer = _required("WITHDRAWER");
-        address swapRouter = _required("SWAP_ROUTER");
-        require(swapRouter.code.length > 0, "SWAP_ROUTER has no code on this chain");
-        address feeTaker = _required("FEE_TAKER");
-        address weth = _required("NATIVE_WETH");
-        uint8 nativeMode = uint8(vm.envUint("NATIVE_MODE"));
-        require(nativeMode <= 1, "NATIVE_MODE must be 0 (WRAPPED) or 1 (ENSHRINED)");
-        // an ENSHRINED view with no code is skipped by the flows (they treat a codeless non-native token as absent)
-        if (nativeMode == 1) require(weth.code.length > 0, "NATIVE_WETH has no code (ENSHRINED needs the token view)");
-
-        Aero memory aero = Aero({
-            gaugeFactory: vm.envOr("AERO_GAUGE_FACTORY", address(0)),
-            rewardToken: vm.envOr("AERO_REWARD_TOKEN", address(0)),
-            compoundEnabled: vm.envOr("AERO_COMPOUND_ENABLED", false)
-        });
-        require(
-            (aero.gaugeFactory == address(0)) == (aero.rewardToken == address(0)),
-            "AERO_GAUGE_FACTORY and AERO_REWARD_TOKEN go together"
-        );
-        (address[] memory nfpms, string[] memory kinds) = _parseAdapters(vm.envString("ADAPTERS"));
-
-        vm.startBroadcast(deployerPrivateKey);
-
-        address deployer = vm.addr(deployerPrivateKey);
-        d.router = new V3UtilsRouter();
-        d.coreMint = new CoreMint();
-        d.coreModify = new CoreModify();
-        // Registration needs ADMIN_ROLE and only the deployer (tx.origin) can initialize, so the deployer is the first
-        // admin; the roles move to ADMIN and the deployer renounces them at the end of the same broadcast.
-        d.router.initialize(deployer, operator, withdrawer, swapRouter, feeTaker, weth, nativeMode);
-
-        _registerModules(d);
-        _registerAdapters(d, nfpms, kinds, aero);
-
-        if (admin != deployer) {
-            d.router.grantRole(d.router.DEFAULT_ADMIN_ROLE(), admin);
-            d.router.grantRole(d.router.ADMIN_ROLE(), admin);
-            d.router.renounceRole(d.router.ADMIN_ROLE(), deployer);
-            d.router.renounceRole(d.router.DEFAULT_ADMIN_ROLE(), deployer);
+    /// @notice Deploys to `chainIds` as the `--sender` wallet.
+    function run(uint256[] calldata chainIds) external {
+        require(msg.sender != DEFAULT_SENDER, "pass the deployer with --sender");
+        _requireRouterCode();
+        _requireUnique(chainIds);
+        for (uint256 i = 0; i < chainIds.length; i++) {
+            _fork(chainIds[i]);
+            deploy(chainIds[i], msg.sender);
         }
-        deployed = d;
+    }
 
+    /// @notice Read-only: reverts unless the live router `deployer` deployed matches the config on every chain.
+    function check(uint256[] calldata chainIds, address deployer) external {
+        _requireRouterCode();
+        for (uint256 i = 0; i < chainIds.length; i++) {
+            _fork(chainIds[i]);
+            checkChain(chainIds[i], deployer);
+            console.log("OK", _config(chainIds[i]).name, address(predict(chainIds[i], deployer).router));
+        }
+    }
+
+    /// @notice Prints one `forge verify-contract` command per contract and chain. The API key stays a shell variable.
+    function verify(uint256[] calldata chainIds, address deployer) external view {
+        _requireRouterCode();
+        for (uint256 i = 0; i < chainIds.length; i++) {
+            _printVerify(chainIds[i], deployer);
+        }
+    }
+
+    // ---------------------------------------------------------------- one chain (the current fork)
+
+    /// @notice Deploys on the current chain, or finishes a deployment that stopped halfway.
+    function deploy(uint256 chainId, address deployer) public returns (Deployment memory d) {
+        Config.Chain memory c = _config(chainId);
+        _preflight(c, chainId, deployer);
+        d = predict(chainId, deployer);
+
+        vm.startBroadcast(deployer);
+        _create(_routerCode(deployer));
+        _create(type(CoreMint).creationCode);
+        _create(type(CoreModify).creationCode);
+        for (uint256 i = 0; i < c.nfpms.length; i++) {
+            _create(_adapterCode(c.nfpms[i].kind));
+        }
+        if (d.farm != address(0)) _create(_farmCode(c));
+
+        // weth is non-zero once initialized
+        if (d.router.weth() == address(0)) {
+            d.router.initialize(deployer, c.operators[0], c.withdrawer, c.swapRouter, c.feeTaker, c.weth, c.nativeMode);
+        }
+        _registerFlows(d, deployer);
+        _registerNfpms(c, d, deployer);
+        _handOver(c, d.router, deployer);
         vm.stopBroadcast();
 
-        console.log("V3UtilsRouter:", address(d.router));
-        console.log("CoreMint:", address(d.coreMint));
-        console.log("CoreModify:", address(d.coreModify));
-        if (address(d.farm) != address(0)) console.log("AeroGaugeFarm:", address(d.farm));
-        console.log("Not locked: call lock() once the deployment is checked.");
+        checkChain(chainId, deployer);
+        _log(c, d);
     }
 
-    /// @dev One adapter per kind, shared by every NFPM of that kind; the farm goes on every `aerodrome` NFPM.
-    function _registerAdapters(Deployment memory d, address[] memory nfpms, string[] memory kinds, Aero memory aero)
-        internal
-    {
-        address[5] memory adapters;
-        for (uint256 i = 0; i < nfpms.length; i++) {
-            uint256 k = _kindIndex(kinds[i]);
-            if (adapters[k] == address(0)) adapters[k] = _deployAdapter(k);
-            d.router.setAdapter(nfpms[i], adapters[k]);
-            if (k == KIND_AERODROME && aero.gaugeFactory != address(0)) {
-                if (address(d.farm) == address(0)) {
-                    d.farm = new AeroGaugeFarm(aero.gaugeFactory, aero.rewardToken, aero.compoundEnabled);
-                }
-                d.router.setFarm(nfpms[i], address(d.farm));
+    /// @notice Where `deployer`'s deployment is, or would be, on `chainId`.
+    function predict(uint256 chainId, address deployer) public view returns (Deployment memory d) {
+        Config.Chain memory c = _config(chainId);
+        d.router = V3UtilsRouter(payable(_addressOf(_routerCode(deployer))));
+        d.coreMint = _addressOf(type(CoreMint).creationCode);
+        d.coreModify = _addressOf(type(CoreModify).creationCode);
+        d.adapters = new address[](c.nfpms.length);
+        for (uint256 i = 0; i < c.nfpms.length; i++) {
+            d.adapters[i] = _addressOf(_adapterCode(c.nfpms[i].kind));
+        }
+        if (c.aeroGaugeFactory != address(0)) d.farm = _addressOf(_farmCode(c));
+    }
+
+    /// @notice Reverts with the first difference between the live router and the config, on the current chain. Roles are
+    /// not enumerable on-chain: this checks every address the deploy touches, not that no other address has a role.
+    function checkChain(uint256 chainId, address deployer) public view {
+        Config.Chain memory c = _config(chainId);
+        Deployment memory d = predict(chainId, deployer);
+        V3UtilsRouter r = d.router;
+        require(address(r).code.length > 0, "router is not deployed");
+
+        require(!r.hasRole(r.DEFAULT_ADMIN_ROLE(), deployer), "deployer still has DEFAULT_ADMIN_ROLE");
+        require(!r.hasRole(r.ADMIN_ROLE(), deployer), "deployer still has ADMIN_ROLE");
+        require(!r.hasRole(r.OPERATOR_ROLE(), deployer), "deployer has OPERATOR_ROLE");
+        require(!r.hasRole(r.WITHDRAWER_ROLE(), deployer), "deployer has WITHDRAWER_ROLE");
+        require(r.hasRole(r.DEFAULT_ADMIN_ROLE(), c.admin), "Safe lacks DEFAULT_ADMIN_ROLE");
+        require(r.hasRole(r.ADMIN_ROLE(), c.admin), "Safe lacks ADMIN_ROLE");
+        require(r.hasRole(r.WITHDRAWER_ROLE(), c.withdrawer), "withdrawer lacks WITHDRAWER_ROLE");
+        for (uint256 i = 0; i < c.operators.length; i++) {
+            require(r.hasRole(r.OPERATOR_ROLE(), c.operators[i]), "an operator lacks OPERATOR_ROLE");
+        }
+
+        require(r.swapRouter() == c.swapRouter, "swapRouter differs");
+        require(r.feeTaker() == c.feeTaker, "feeTaker differs");
+        require(r.weth() == c.weth, "weth differs");
+        require(r.nativeMode() == c.nativeMode, "nativeMode differs");
+
+        (bytes4[6] memory sels, address[6] memory modules) = _flows(d);
+        for (uint256 i = 0; i < sels.length; i++) {
+            require(modules[i].code.length > 0, "a module is not deployed");
+            require(r.module(sels[i]) == modules[i], "a flow has the wrong module");
+        }
+        bytes4[4] memory auto_ = _autoSelectors();
+        for (uint8 i = 0; i < auto_.length; i++) {
+            require(r.autoSelector(i) == auto_[i], "an automation action has the wrong flow");
+        }
+        for (uint256 i = 0; i < c.nfpms.length; i++) {
+            address nfpm = c.nfpms[i].nfpm;
+            require(d.adapters[i].code.length > 0, "an adapter is not deployed");
+            require(r.adapter(nfpm) == d.adapters[i], "an NFPM has the wrong adapter");
+            address farm = _farmOf(c, d, i);
+            require(farm == address(0) || farm.code.length > 0, "the farm is not deployed");
+            require(r.farm(nfpm) == farm, "an NFPM has the wrong farm");
+        }
+    }
+
+    // ---------------------------------------------------------------- steps
+
+    /// @dev Everything that can be wrong with the config or the chain, before the first transaction.
+    function _preflight(Config.Chain memory c, uint256 chainId, address deployer) internal view {
+        require(block.chainid == chainId, "connected to the wrong chain");
+        require(CREATE2_FACTORY.code.length > 0, "no CREATE2 factory on this chain");
+        require(deployer.balance > 0, "deployer has no native balance");
+
+        // handing the admin roles to an address with nobody behind it cannot be undone
+        require(c.admin.code.length > 0, "the Safe is not deployed on this chain");
+        require(ISafe(c.admin).getThreshold() > 1, "the Safe needs more than one signature");
+        require(c.admin != deployer && c.withdrawer != deployer, "deployer must not be given a role");
+        require(c.withdrawer != address(0), "no withdrawer");
+        require(c.operators.length > 0, "no operators");
+        for (uint256 i = 0; i < c.operators.length; i++) {
+            require(c.operators[i] != address(0), "operator is zero");
+            require(c.operators[i] != deployer, "deployer must not be given a role");
+        }
+
+        require(c.feeTaker != address(0), "no fee taker");
+        require(c.swapRouter.code.length > 0, "swap router has no code");
+        require(c.weth.code.length > 0, "weth has no code");
+        require(c.nfpms.length > 0, "no NFPMs");
+        bool aero;
+        for (uint256 i = 0; i < c.nfpms.length; i++) {
+            require(c.nfpms[i].nfpm.code.length > 0, "an NFPM has no code");
+            aero = aero || c.nfpms[i].kind == Config.Kind.Aerodrome;
+        }
+        if (c.aeroGaugeFactory != address(0)) {
+            require(aero, "a gauge factory but no Aerodrome NFPM");
+            require(c.aeroGaugeFactory.code.length > 0, "gauge factory has no code");
+            require(c.aeroRewardToken.code.length > 0, "Aero reward token has no code");
+        }
+    }
+
+    function _registerFlows(Deployment memory d, address deployer) internal {
+        (bytes4[6] memory sels, address[6] memory modules) = _flows(d);
+        for (uint256 i = 0; i < sels.length; i++) {
+            if (d.router.module(sels[i]) == modules[i]) continue;
+            _requireAdmin(d.router, deployer);
+            d.router.setModule(sels[i], modules[i]);
+        }
+        bytes4[4] memory auto_ = _autoSelectors();
+        for (uint8 i = 0; i < auto_.length; i++) {
+            if (d.router.autoSelector(i) == auto_[i]) continue;
+            _requireAdmin(d.router, deployer);
+            d.router.setAutoSelector(i, auto_[i]);
+        }
+    }
+
+    function _registerNfpms(Config.Chain memory c, Deployment memory d, address deployer) internal {
+        for (uint256 i = 0; i < c.nfpms.length; i++) {
+            address nfpm = c.nfpms[i].nfpm;
+            if (d.router.adapter(nfpm) != d.adapters[i]) {
+                _requireAdmin(d.router, deployer);
+                d.router.setAdapter(nfpm, d.adapters[i]);
+            }
+            address farm = _farmOf(c, d, i);
+            if (d.router.farm(nfpm) != farm) {
+                _requireAdmin(d.router, deployer);
+                d.router.setFarm(nfpm, farm);
             }
         }
+    }
+
+    /// @dev The Safe gets both admin roles before the deployer gives up either.
+    function _handOver(Config.Chain memory c, V3UtilsRouter r, address deployer) internal {
+        for (uint256 i = 0; i < c.operators.length; i++) {
+            _grant(r, r.OPERATOR_ROLE(), c.operators[i], deployer);
+        }
+        _grant(r, r.DEFAULT_ADMIN_ROLE(), c.admin, deployer);
+        _grant(r, r.ADMIN_ROLE(), c.admin, deployer);
+        if (r.hasRole(r.ADMIN_ROLE(), deployer)) r.renounceRole(r.ADMIN_ROLE(), deployer);
+        if (r.hasRole(r.DEFAULT_ADMIN_ROLE(), deployer)) r.renounceRole(r.DEFAULT_ADMIN_ROLE(), deployer);
+    }
+
+    function _grant(V3UtilsRouter r, bytes32 role, address account, address deployer) internal {
+        if (r.hasRole(role, account)) return;
+        require(r.hasRole(r.DEFAULT_ADMIN_ROLE(), deployer), "already handed over: the Safe must make this change");
+        r.grantRole(role, account);
+    }
+
+    function _requireAdmin(V3UtilsRouter r, address deployer) internal view {
+        require(r.hasRole(r.ADMIN_ROLE(), deployer), "already handed over: the Safe must make this change");
+    }
+
+    // ---------------------------------------------------------------- tables
+
+    function _flows(Deployment memory d) internal pure returns (bytes4[6] memory sels, address[6] memory modules) {
+        sels = [
+            ICoreMint.swapAndMint.selector,
+            ICoreMint.swapAndIncrease.selector,
+            ICoreModify.decreaseAndSwap.selector,
+            ICoreModify.adjustRange.selector,
+            ICoreModify.compound.selector,
+            ICoreModify.harvest.selector
+        ];
+        modules = [d.coreMint, d.coreMint, d.coreModify, d.coreModify, d.coreModify, d.coreModify];
+    }
+
+    /// @dev Indexed by `AutoAction`.
+    function _autoSelectors() internal pure returns (bytes4[4] memory s) {
+        s[uint8(AutoAction.AUTO_ADJUST)] = ICoreModify.adjustRange.selector;
+        s[uint8(AutoAction.AUTO_EXIT)] = ICoreModify.decreaseAndSwap.selector;
+        s[uint8(AutoAction.AUTO_COMPOUND)] = ICoreModify.compound.selector;
+        s[uint8(AutoAction.AUTO_HARVEST)] = ICoreModify.harvest.selector;
+    }
+
+    function _farmOf(Config.Chain memory c, Deployment memory d, uint256 i) internal pure returns (address) {
+        return c.nfpms[i].kind == Config.Kind.Aerodrome ? d.farm : address(0);
+    }
+
+    function _routerCode(address deployer) internal pure returns (bytes memory) {
+        return abi.encodePacked(type(V3UtilsRouter).creationCode, abi.encode(deployer));
+    }
+
+    function _farmCode(Config.Chain memory c) internal pure returns (bytes memory) {
+        return abi.encodePacked(type(AeroGaugeFarm).creationCode, _farmArgs(c));
+    }
+
+    function _farmArgs(Config.Chain memory c) internal pure returns (bytes memory) {
+        return abi.encode(c.aeroGaugeFactory, c.aeroRewardToken, c.aeroCompound);
+    }
+
+    function _adapterCode(Config.Kind kind) internal pure returns (bytes memory) {
+        if (kind == Config.Kind.Uni) return type(UniV3Adapter).creationCode;
+        if (kind == Config.Kind.AlgebraV1) return type(AlgebraV1Adapter).creationCode;
+        if (kind == Config.Kind.Aerodrome) return type(AerodromeAdapter).creationCode;
+        if (kind == Config.Kind.Ramses) return type(RamsesV3Adapter).creationCode;
+        return type(AlgebraIntegralAdapter).creationCode;
+    }
+
+    function _adapterName(Config.Kind kind) internal pure returns (string memory) {
+        if (kind == Config.Kind.Uni) return "UniV3Adapter";
+        if (kind == Config.Kind.AlgebraV1) return "AlgebraV1Adapter";
+        if (kind == Config.Kind.Aerodrome) return "AerodromeAdapter";
+        if (kind == Config.Kind.Ramses) return "RamsesV3Adapter";
+        return "AlgebraIntegralAdapter";
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    /// @dev Overridden by tests.
+    function _config(uint256 chainId) internal view virtual returns (Config.Chain memory) {
+        return Config.get(chainId);
+    }
+
+    /// @dev The RPC is keyed by chain id, and the node must agree.
+    function _fork(uint256 chainId) internal {
+        vm.createSelectFork(vm.envString(string.concat("RPC_", vm.toString(chainId))));
+        require(block.chainid == chainId, string.concat("RPC_", vm.toString(chainId), " is another chain's node"));
+    }
+
+    function _requireRouterCode() internal pure {
         require(
-            aero.gaugeFactory == address(0) || address(d.farm) != address(0),
-            "AERO_GAUGE_FACTORY set but no aerodrome NFPM in ADAPTERS"
+            keccak256(type(V3UtilsRouter).creationCode) == ROUTER_CODE_HASH,
+            "router bytecode is not the pinned one (use the make targets; see ROUTER_CODE_HASH)"
         );
     }
 
-    function _registerModules(Deployment memory d) internal {
-        d.router.setModule(ICoreMint.swapAndMint.selector, address(d.coreMint));
-        d.router.setModule(ICoreMint.swapAndIncrease.selector, address(d.coreMint));
-        d.router.setModule(ICoreModify.decreaseAndSwap.selector, address(d.coreModify));
-        d.router.setModule(ICoreModify.adjustRange.selector, address(d.coreModify));
-        d.router.setModule(ICoreModify.compound.selector, address(d.coreModify));
-        d.router.setModule(ICoreModify.harvest.selector, address(d.coreModify));
-        // executeAutomation's action -> flow mapping (AutoAction ordinals)
-        d.router.setAutoSelector(uint8(AutoAction.AUTO_ADJUST), ICoreModify.adjustRange.selector);
-        d.router.setAutoSelector(uint8(AutoAction.AUTO_EXIT), ICoreModify.decreaseAndSwap.selector);
-        d.router.setAutoSelector(uint8(AutoAction.AUTO_COMPOUND), ICoreModify.compound.selector);
-        d.router.setAutoSelector(uint8(AutoAction.AUTO_HARVEST), ICoreModify.harvest.selector);
+    function _requireUnique(uint256[] calldata ids) internal pure {
+        require(ids.length > 0, "no chain ids");
+        for (uint256 i = 0; i < ids.length; i++) {
+            for (uint256 j = i + 1; j < ids.length; j++) {
+                require(ids[i] != ids[j], "a chain id is listed twice");
+            }
+        }
     }
 
-    function _deployAdapter(uint256 k) internal returns (address) {
-        if (k == 0) return address(new UniV3Adapter());
-        if (k == 1) return address(new AlgebraV1Adapter());
-        if (k == KIND_AERODROME) return address(new AerodromeAdapter());
-        if (k == 3) return address(new RamsesV3Adapter());
-        return address(new AlgebraIntegralAdapter());
+    function _addressOf(bytes memory initCode) internal pure returns (address) {
+        return address(
+            uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), CREATE2_FACTORY, SALT, keccak256(initCode)))))
+        );
     }
 
-    function _kindIndex(string memory kind) internal pure returns (uint256) {
-        bytes32 h = keccak256(bytes(kind));
-        if (h == keccak256("uni")) return 0;
-        if (h == keccak256("algebrav1")) return 1;
-        if (h == keccak256("aerodrome")) return KIND_AERODROME;
-        if (h == keccak256("ramses")) return 3;
-        if (h == keccak256("integral")) return 4;
-        revert(string.concat("unknown adapter kind: ", kind));
+    /// @dev No-op when the contract is already there: the address commits to the exact creation code.
+    function _create(bytes memory initCode) internal {
+        address target = _addressOf(initCode);
+        if (target.code.length > 0) return;
+        (bool ok,) = CREATE2_FACTORY.call(abi.encodePacked(SALT, initCode));
+        require(ok && target.code.length > 0, "CREATE2 deployment failed");
     }
 
-    function _required(string memory key) internal view returns (address a) {
-        a = vm.envAddress(key);
-        require(a != address(0), string.concat(key, " must be non-zero"));
+    // ---------------------------------------------------------------- output
+
+    function _log(Config.Chain memory c, Deployment memory d) internal view {
+        console.log("==", c.name, block.chainid);
+        console.log("V3UtilsRouter", address(d.router));
+        console.log("CoreMint", d.coreMint);
+        console.log("CoreModify", d.coreModify);
+        for (uint256 i = 0; i < c.nfpms.length; i++) {
+            console.log(_adapterName(c.nfpms[i].kind), d.adapters[i]);
+        }
+        if (d.farm != address(0)) console.log("AeroGaugeFarm", d.farm);
+        console.log("admin, withdrawer", c.admin, c.withdrawer);
+        for (uint256 i = 0; i < c.operators.length; i++) {
+            console.log("operator", c.operators[i]);
+        }
     }
 
-    /// @dev `nfpm:kind,nfpm:kind` into parallel arrays.
-    function _parseAdapters(string memory raw) internal view returns (address[] memory nfpms, string[] memory kinds) {
-        string[] memory pairs = vm.split(raw, ",");
-        nfpms = new address[](pairs.length);
-        kinds = new string[](pairs.length);
-        for (uint256 i = 0; i < pairs.length; i++) {
-            string[] memory kv = vm.split(pairs[i], ":");
-            require(kv.length == 2, string.concat("ADAPTERS entry must be nfpm:kind: ", pairs[i]));
-            nfpms[i] = vm.parseAddress(kv[0]);
-            require(nfpms[i] != address(0), "ADAPTERS nfpm must be non-zero");
-            kinds[i] = kv[1];
+    function _printVerify(uint256 chainId, address deployer) internal view {
+        Config.Chain memory c = _config(chainId);
+        Deployment memory d = predict(chainId, deployer);
+        string memory flags = _verifierFlags(c, chainId);
+        _printVerify(address(d.router), "src/router/V3UtilsRouter.sol:V3UtilsRouter", abi.encode(deployer), flags);
+        _printVerify(d.coreMint, "src/router/modules/CoreMint.sol:CoreMint", "", flags);
+        _printVerify(d.coreModify, "src/router/modules/CoreModify.sol:CoreModify", "", flags);
+        for (uint256 i = 0; i < c.nfpms.length; i++) {
+            if (_seenKind(c, i)) continue;
+            string memory name = _adapterName(c.nfpms[i].kind);
+            _printVerify(d.adapters[i], string.concat("src/router/adapters/", name, ".sol:", name), "", flags);
+        }
+        if (d.farm != address(0)) {
+            _printVerify(d.farm, "src/router/farms/AeroGaugeFarm.sol:AeroGaugeFarm", _farmArgs(c), flags);
+        }
+    }
+
+    function _printVerify(address at, string memory id, bytes memory args, string memory flags) internal pure {
+        string memory cmd = string.concat("forge verify-contract ", vm.toString(at), " ", id);
+        if (args.length > 0) cmd = string.concat(cmd, " --constructor-args ", vm.toString(args));
+        console.log(string.concat(cmd, flags));
+    }
+
+    function _seenKind(Config.Chain memory c, uint256 i) internal pure returns (bool) {
+        for (uint256 j = 0; j < i; j++) {
+            if (c.nfpms[j].kind == c.nfpms[i].kind) return true;
+        }
+        return false;
+    }
+
+    /// @dev The key is left for the shell to expand, so it never shows up in forge's output.
+    function _verifierFlags(Config.Chain memory c, uint256 chainId) internal pure returns (string memory f) {
+        string memory id = vm.toString(chainId);
+        f = string.concat(" --chain ", id, " --watch --verifier ", c.verifier);
+        if (bytes(c.verifierUrl).length > 0) f = string.concat(f, " --verifier-url ", c.verifierUrl);
+        if (keccak256(bytes(c.verifier)) != keccak256("blockscout")) {
+            f = string.concat(
+                f, ' --etherscan-api-key "${VERIFIER_API_KEY_', id, ':-${VERIFIER_API_KEY:-$ETHERSCAN_API_KEY}}"'
+            );
         }
     }
 

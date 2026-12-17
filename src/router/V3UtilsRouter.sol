@@ -41,7 +41,8 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     /// @notice EIP-712 domain separator of signed orders (name "V3UtilsRouter", version "1", this router).
     bytes32 public immutable DOMAIN_SEPARATOR;
-    /// @dev The deploying tx.origin: the only address allowed to call `initialize` (front-run guard, as in Common).
+    /// @dev The only address allowed to call `initialize`. A constructor argument, so it is part of the CREATE2 address:
+    /// anyone can replay the deployment on another chain, but only `initializer` can ever set that router up.
     address private immutable _initializer;
 
     bool private _initialized;
@@ -58,16 +59,18 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     event LockedForever();
     event CancelOrder(address user, bytes32 hash, bytes signature);
 
-    constructor() {
-        _initializer = tx.origin;
+    /// @param initializer The only address allowed to call `initialize` (the deployer).
+    constructor(address initializer) {
+        if (initializer == address(0)) revert ZeroAddress();
+        _initializer = initializer;
         DOMAIN_SEPARATOR = keccak256(
             abi.encode(DOMAIN_TYPE_HASH, keccak256("V3UtilsRouter"), keccak256("1"), block.chainid, address(this))
         );
     }
 
     /// @notice Grants DEFAULT_ADMIN_ROLE + ADMIN_ROLE to `admin`, OPERATOR_ROLE to `operator` and WITHDRAWER_ROLE
-    /// to `withdrawer`; the caller gets no role of its own (the deploy script passes itself as `admin`, registers, then
-    /// hands both admin roles to the real admin and renounces them). Sets the config and the default fee caps.
+    /// to `withdrawer`; the caller gets no role of its own (the deploy script passes the deployer as `admin`,
+    /// registers, then hands both admin roles to the Safe and renounces them). Sets the config and the default fee caps.
     /// @param nativeMode_ 0 = WRAPPED (`weth` is a WETH9-style wrapper), 1 = ENSHRINED (`weth` is an ERC20 view of
     /// native; the scale comes from its decimals).
     function initialize(

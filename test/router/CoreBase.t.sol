@@ -70,7 +70,7 @@ contract CoreBaseTest is Test {
 
     function _deployRouter(address weth_, uint8 mode) internal returns (V3UtilsRouter r) {
         vm.prank(deployer, deployer);
-        r = new V3UtilsRouter();
+        r = new V3UtilsRouter(deployer);
         vm.prank(deployer, deployer);
         r.initialize(admin, operator, withdrawer, address(swapper), feeTaker, weth_, mode);
         bytes4[10] memory sels = [

@@ -78,21 +78,31 @@ deploy-everything:
 	make grant-role
 
 # --- V3UtilsRouter (src/router) ---------------------------------------------------------------------
-# Plain CREATE, no linked libraries, so the generic deploy-%/verify-% rules above do not fit. The script
-# deploys the router, CoreMint, CoreModify, the adapters in ADAPTERS and (with AERO_GAUGE_FACTORY) the Aero farm,
-# initializes and registers them in one broadcast, and never locks. FOUNDRY_EVM_VERSION=cancun is needed to
-# simulate against Aero's gauge factory; the verify target runs without it so the explorer gets the real settings.
-#   make dryrun-v3router    simulate the deploy against RPC_URL (no transactions)
-#   make deploy-v3router    deploy and wire
-#   make verify-v3router    print and run `forge verify-contract` for each deployed address in the broadcast
-.PHONY: dryrun-v3router deploy-v3router verify-v3router
-V3ROUTER_DEPLOY_CMD = FOUNDRY_EVM_VERSION=cancun forge script script/V3UtilsRouter.s.sol:V3UtilsRouterScript --rpc-url $(RPC_URL)
-V3ROUTER_BROADCAST = broadcast/V3UtilsRouter.s.sol/$(CHAIN_ID)/run-latest.json
-V3ROUTER_DEPLOYED ?= $(shell jq -r '[.transactions[] | select(.transactionType == "CREATE") | .contractName + ":" + .contractAddress] | join(",")' $(V3ROUTER_BROADCAST) 2>/dev/null)
-dryrun-v3router:
-	$(V3ROUTER_DEPLOY_CMD)
-deploy-v3router:
-	$(V3ROUTER_DEPLOY_CMD) --broadcast
-verify-v3router:
-	@test -n "$(V3ROUTER_DEPLOYED)" || { echo "no deployment in $(V3ROUTER_BROADCAST); set V3ROUTER_DEPLOYED=Name:address,..."; exit 1; }
-	V3ROUTER_DEPLOYED="$(V3ROUTER_DEPLOYED)" forge script script/Verify.s.sol:VerifyV3UtilsRouterScript | grep 'forge verify-contract' | sed 's/^ *//' | bash
+# One run deploys to every chain in CHAINS; what each chain gets is in script/V3UtilsRouterConfig.sol. Nothing is sent
+# unless all of them simulate cleanly. The deployer holds no role at the end (the Safe is admin), and the router has the
+# same address on every chain, as long as DEPLOYER is the same wallet.
+#   make dryrun-v3router CHAINS=8453,10 DEPLOYER=0x...               simulate (no transactions, no key)
+#   make deploy-v3router CHAINS=8453,10 DEPLOYER=0x... ACCOUNT=name  deploy; asks for the keystore password once.
+#                                                                    Safe to rerun: it finishes what is missing
+#   make check-v3router  CHAINS=8453,10 DEPLOYER=0x...               compare the live routers with the config, roles
+#                                                                    included; run it before the Safe calls lock()
+#   make verify-v3router CHAINS=8453,10 DEPLOYER=0x...               verify every contract on the explorers
+# Needs RPC_<chainId> for each chain (see sample.env). FORGE_FLAGS passes anything else to the deploy, e.g.
+# FORGE_FLAGS="--with-gas-price 20gwei".
+.PHONY: dryrun-v3router deploy-v3router check-v3router verify-v3router v3router-args
+V3ROUTER_SCRIPT = FOUNDRY_PROFILE=v3router forge script script/V3UtilsRouter.s.sol:V3UtilsRouterScript
+v3router-args:
+	@test -n "$(CHAINS)" || { echo "set CHAINS, e.g. CHAINS=8453,10"; exit 1; }
+	@test -n "$(DEPLOYER)" || { echo "set DEPLOYER to the deployer wallet's address"; exit 1; }
+dryrun-v3router: v3router-args
+	$(V3ROUTER_SCRIPT) --sig 'run(uint256[])' '[$(CHAINS)]' --sender $(DEPLOYER)
+deploy-v3router: v3router-args
+	@test -n "$(ACCOUNT)" || { echo "set ACCOUNT to the deployer's keystore name (cast wallet list)"; exit 1; }
+	$(V3ROUTER_SCRIPT) --sig 'run(uint256[])' '[$(CHAINS)]' --sender $(DEPLOYER) --account $(ACCOUNT) --broadcast --slow $(FORGE_FLAGS)
+check-v3router: v3router-args
+	$(V3ROUTER_SCRIPT) --sig 'check(uint256[],address)' '[$(CHAINS)]' $(DEPLOYER)
+verify-v3router: v3router-args
+	@out=$$($(V3ROUTER_SCRIPT) --sig 'verify(uint256[],address)' '[$(CHAINS)]' $(DEPLOYER)) || { echo "$$out"; exit 1; }; \
+	printf '%s\n' "$$out" | sed -n 's/^ *\(forge verify-contract\)/\1/p' | { rc=0; while IFS= read -r cmd; do \
+		echo "$$cmd"; FOUNDRY_PROFILE=v3router sh -c "$$cmd" </dev/null || rc=1; \
+	done; exit $$rc; }

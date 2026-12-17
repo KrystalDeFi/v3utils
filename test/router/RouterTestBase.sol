@@ -60,7 +60,7 @@ abstract contract RouterTestBase is Test {
     /// @dev Deploys and initializes a router on the current fork (WRAPPED native mode, `weth_` as given).
     function _deployRouter(address weth_) internal returns (V3UtilsRouter r) {
         vm.prank(routerDeployer, routerDeployer);
-        r = new V3UtilsRouter();
+        r = new V3UtilsRouter(routerDeployer);
         vm.etch(routerSwapRouter, hex"00"); // a non-zero swap router needs code; flows set the real one
         vm.prank(routerDeployer, routerDeployer);
         r.initialize(routerAdmin, routerOperator, routerWithdrawer, routerSwapRouter, routerFeeTaker, weth_, 0);

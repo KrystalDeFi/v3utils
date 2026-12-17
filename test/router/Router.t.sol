@@ -64,7 +64,7 @@ contract RouterTest is Test {
     function _deploy() internal returns (V3UtilsRouter r) {
         vm.etch(swapRouter, hex"00"); // a non-zero swap router needs code
         vm.prank(deployer, deployer);
-        r = new V3UtilsRouter();
+        r = new V3UtilsRouter(deployer);
     }
 
     function _missingRole(address account, bytes32 role) internal pure returns (bytes memory) {
@@ -130,6 +130,22 @@ contract RouterTest is Test {
     }
 
     // ------------------------------------------------------------------ initialize
+
+    function test_constructor_bindsTheInitializer_notTheTxOrigin() public {
+        vm.expectRevert(IRouterErrors.ZeroAddress.selector);
+        new V3UtilsRouter(address(0));
+
+        // someone else deploys the same bytecode: they still cannot initialize it, the named initializer can
+        address copycat = makeAddr("routerCopycat");
+        vm.prank(copycat, copycat);
+        V3UtilsRouter r = new V3UtilsRouter(deployer);
+        vm.prank(copycat, copycat);
+        vm.expectRevert(IRouterErrors.NotInitializer.selector);
+        r.initialize(copycat, copycat, copycat, address(0), copycat, copycat, 0);
+        vm.prank(deployer);
+        r.initialize(admin, operator, withdrawer, address(0), feeTaker, makeAddr("weth"), 0);
+        assertTrue(r.hasRole(r.DEFAULT_ADMIN_ROLE(), admin));
+    }
 
     function test_initialize_onlyDeployerOnce_andDefaults() public {
         V3UtilsRouter r = _deploy();
