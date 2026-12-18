@@ -11,6 +11,7 @@
     "nativeMode": "wrapped",
     "aeroGaugeFactory": "0xf437f62053ACB121665b8fDBfeA8F214FB8E589d",
     "aeroCompound": false,
+    "ramsesVoter": "0x0000000000000000000000000000000000000000",
     "verifier": "etherscan",
     "verifierUrl": ""
   },

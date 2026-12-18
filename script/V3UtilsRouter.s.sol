@@ -11,9 +11,10 @@ import {ICoreModify} from "../src/router/interfaces/ICoreModify.sol";
 import {UniV3Adapter} from "../src/router/adapters/UniV3Adapter.sol";
 import {AlgebraV1Adapter} from "../src/router/adapters/AlgebraV1Adapter.sol";
 import {AerodromeAdapter} from "../src/router/adapters/AerodromeAdapter.sol";
-import {RamsesV3Adapter} from "../src/router/adapters/RamsesV3Adapter.sol";
+import {RamsesV3Adapter, IRamsesVoter} from "../src/router/adapters/RamsesV3Adapter.sol";
 import {AlgebraIntegralAdapter} from "../src/router/adapters/AlgebraIntegralAdapter.sol";
 import {AeroGaugeFarm} from "../src/router/farms/AeroGaugeFarm.sol";
+import {OrderValidator} from "../src/router/validator/OrderValidator.sol";
 import {AutoAction} from "../src/router/RouterTypes.sol";
 import {V3UtilsRouterConfig as Config} from "./V3UtilsRouterConfig.sol";
 
@@ -24,7 +25,7 @@ interface ISafe {
 /// @notice Deploys V3UtilsRouter to any number of chains in one run, from `config/v3router.json`. Use the Makefile
 /// targets (dryrun/deploy/check/verify-v3router), which set the build profile the router's address depends on.
 ///
-/// Per chain: deploys the router, modules, adapters and Aero farm, initializes, registers, gives OPERATOR_ROLE to the
+/// Per chain: deploys the router, modules, order validator, adapters and Aero farm, initializes, registers, gives OPERATOR_ROLE to the
 /// configured operators and DEFAULT_ADMIN_ROLE + ADMIN_ROLE to the Safe, then the deployer renounces both. The deployer
 /// is admin only in between (registration needs ADMIN_ROLE) and holds no role at the end. Never calls `lock()`.
 ///
@@ -40,6 +41,7 @@ contract V3UtilsRouterScript is Script {
         V3UtilsRouter router;
         address coreMint;
         address coreModify;
+        address orderValidator;
         address[] adapters; // parallel to the config's nfpms
         address farm; // zero when the chain has none
     }
@@ -47,6 +49,9 @@ contract V3UtilsRouterScript is Script {
     /// @dev Not "krystal.V3UtilsRouter": that salt's router, 0x50eF…A705 on Base, is an abandoned first deploy.
     bytes32 public constant SALT = keccak256("krystal.V3UtilsRouter.2");
     string internal constant ADDRESSES = "contracts.json";
+    /// @dev The OrderValidator's cap on a protocol fee (0.1%), also the unsigned part of a rebalance's or an exit's
+    /// performance-fee cap. The same on every chain, so the validator has one address.
+    uint64 internal constant MAX_PLATFORM_FEE_X64 = 18446744073709551;
 
     /// @dev Router calls left to the Safe on the chain being deployed.
     bytes[] internal safeCalls;
@@ -111,8 +116,9 @@ contract V3UtilsRouterScript is Script {
         _create(_routerCode(deployer));
         _create(type(CoreMint).creationCode);
         _create(type(CoreModify).creationCode);
+        _create(_validatorCode());
         for (uint256 i = 0; i < c.nfpms.length; i++) {
-            _create(_adapterCode(c.nfpms[i].kind));
+            _create(_adapterCode(c, c.nfpms[i].kind));
         }
         if (d.farm != address(0)) _create(_farmCode(c));
 
@@ -136,9 +142,10 @@ contract V3UtilsRouterScript is Script {
         d.router = V3UtilsRouter(payable(_addressOf(_routerCode(deployer))));
         d.coreMint = _addressOf(type(CoreMint).creationCode);
         d.coreModify = _addressOf(type(CoreModify).creationCode);
+        d.orderValidator = _addressOf(_validatorCode());
         d.adapters = new address[](c.nfpms.length);
         for (uint256 i = 0; i < c.nfpms.length; i++) {
-            d.adapters[i] = _addressOf(_adapterCode(c.nfpms[i].kind));
+            d.adapters[i] = _addressOf(_adapterCode(c, c.nfpms[i].kind));
         }
         if (c.aeroGaugeFactory != address(0)) d.farm = _addressOf(_farmCode(c));
     }
@@ -176,6 +183,8 @@ contract V3UtilsRouterScript is Script {
         for (uint8 i = 0; i < auto_.length; i++) {
             require(r.autoSelector(i) == auto_[i], "an automation action has the wrong flow");
         }
+        require(d.orderValidator.code.length > 0, "the order validator is not deployed");
+        require(r.orderValidator() == d.orderValidator, "the order validator differs");
         for (uint256 i = 0; i < c.nfpms.length; i++) {
             address nfpm = c.nfpms[i].nfpm;
             require(d.adapters[i].code.length > 0, "an adapter is not deployed");
@@ -214,6 +223,13 @@ contract V3UtilsRouterScript is Script {
             require(c.nfpms[i].nfpm.code.length > 0, "an NFPM has no code");
             aero = aero || c.nfpms[i].kind == Config.Kind.Aerodrome;
         }
+        if (c.ramsesVoter != address(0)) {
+            require(c.ramsesVoter.code.length > 0, "Ramses voter has no code");
+            require(
+                IRamsesVoter(c.ramsesVoter).ram() != address(0) && IRamsesVoter(c.ramsesVoter).xRam() != address(0),
+                "Ramses voter has no ram/xRam"
+            );
+        }
         if (c.aeroGaugeFactory != address(0)) {
             require(aero, "a gauge factory but no Aerodrome NFPM");
             require(c.aeroGaugeFactory.code.length > 0, "gauge factory has no code");
@@ -231,6 +247,9 @@ contract V3UtilsRouterScript is Script {
         for (uint8 i = 0; i < auto_.length; i++) {
             if (d.router.autoSelector(i) == auto_[i]) continue;
             _admin(d.router, deployer, abi.encodeCall(V3UtilsRouter.setAutoSelector, (i, auto_[i])));
+        }
+        if (d.router.orderValidator() != d.orderValidator) {
+            _admin(d.router, deployer, abi.encodeCall(V3UtilsRouter.setOrderValidator, (d.orderValidator)));
         }
     }
 
@@ -308,6 +327,10 @@ contract V3UtilsRouterScript is Script {
         return abi.encodePacked(type(V3UtilsRouter).creationCode, abi.encode(deployer));
     }
 
+    function _validatorCode() internal pure returns (bytes memory) {
+        return abi.encodePacked(type(OrderValidator).creationCode, abi.encode(MAX_PLATFORM_FEE_X64));
+    }
+
     function _farmCode(Config.Chain memory c) internal pure returns (bytes memory) {
         return abi.encodePacked(type(AeroGaugeFarm).creationCode, _farmArgs(c));
     }
@@ -316,11 +339,13 @@ contract V3UtilsRouterScript is Script {
         return abi.encode(c.aeroGaugeFactory, c.aeroRewardToken, c.aeroCompound);
     }
 
-    function _adapterCode(Config.Kind kind) internal pure returns (bytes memory) {
+    function _adapterCode(Config.Chain memory c, Config.Kind kind) internal pure returns (bytes memory) {
         if (kind == Config.Kind.Uni) return type(UniV3Adapter).creationCode;
         if (kind == Config.Kind.AlgebraV1) return type(AlgebraV1Adapter).creationCode;
         if (kind == Config.Kind.Aerodrome) return type(AerodromeAdapter).creationCode;
-        if (kind == Config.Kind.Ramses) return type(RamsesV3Adapter).creationCode;
+        if (kind == Config.Kind.Ramses) {
+            return abi.encodePacked(type(RamsesV3Adapter).creationCode, abi.encode(c.ramsesVoter));
+        }
         return type(AlgebraIntegralAdapter).creationCode;
     }
 
@@ -380,6 +405,7 @@ contract V3UtilsRouterScript is Script {
         console.log("V3UtilsRouter", address(d.router));
         console.log("CoreMint", d.coreMint);
         console.log("CoreModify", d.coreModify);
+        console.log("OrderValidator", d.orderValidator);
         for (uint256 i = 0; i < c.nfpms.length; i++) {
             if (_seenKind(c, i)) continue;
             console.log(_adapterName(c.nfpms[i].kind), d.adapters[i]);
@@ -397,6 +423,7 @@ contract V3UtilsRouterScript is Script {
         _writeAddress(chainId, "V3UtilsRouter", address(d.router));
         _writeAddress(chainId, "CoreMint", d.coreMint);
         _writeAddress(chainId, "CoreModify", d.coreModify);
+        _writeAddress(chainId, "OrderValidator", d.orderValidator);
         for (uint256 i = 0; i < c.nfpms.length; i++) {
             if (_seenKind(c, i)) continue;
             _writeAddress(chainId, _adapterName(c.nfpms[i].kind), d.adapters[i]);
@@ -458,10 +485,17 @@ contract V3UtilsRouterScript is Script {
         _printVerify(address(d.router), "src/router/V3UtilsRouter.sol:V3UtilsRouter", abi.encode(deployer), flags);
         _printVerify(d.coreMint, "src/router/modules/CoreMint.sol:CoreMint", "", flags);
         _printVerify(d.coreModify, "src/router/modules/CoreModify.sol:CoreModify", "", flags);
+        _printVerify(
+            d.orderValidator,
+            "src/router/validator/OrderValidator.sol:OrderValidator",
+            abi.encode(MAX_PLATFORM_FEE_X64),
+            flags
+        );
         for (uint256 i = 0; i < c.nfpms.length; i++) {
             if (_seenKind(c, i)) continue;
             string memory name = _adapterName(c.nfpms[i].kind);
-            _printVerify(d.adapters[i], string.concat("src/router/adapters/", name, ".sol:", name), "", flags);
+            bytes memory args = c.nfpms[i].kind == Config.Kind.Ramses ? abi.encode(c.ramsesVoter) : bytes("");
+            _printVerify(d.adapters[i], string.concat("src/router/adapters/", name, ".sol:", name), args, flags);
         }
         if (d.farm != address(0)) {
             _printVerify(d.farm, "src/router/farms/AeroGaugeFarm.sol:AeroGaugeFarm", _farmArgs(c), flags);

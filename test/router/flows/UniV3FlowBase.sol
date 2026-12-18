@@ -7,6 +7,8 @@ import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "v3-core/libraries/FullMath.sol";
 import "v3-periphery/interfaces/ISwapRouter.sol";
 import "v3-periphery/interfaces/INonfungiblePositionManager.sol";
+import {IUniswapV3Pool} from "v3-core/interfaces/IUniswapV3Pool.sol";
+import {RebalanceMath} from "./RebalanceMath.sol";
 import {V3Utils} from "../../../src/V3Utils.sol";
 import {Common} from "../../../src/Common.sol";
 import {INonfungiblePositionManager as IKrystalNfpm} from "../../../src/Nfpm.sol";
@@ -38,6 +40,7 @@ abstract contract UniV3FlowBase is RouterTestBase {
     address internal constant UNI_SWAP_ROUTER = 0xE592427A0AEce92De3Edee1F18E0157C05861564;
     address internal constant V3UTILS_DEPLOYED = 0xb4acbC082b5e7dEd571c98EE4257778a9D784B36;
     uint24 internal constant POOL_FEE = 500;
+    address internal constant WETH_USDC_POOL = 0xC6962004f452bE9203591991D15f6b388e09E8D0; // token0 WETH, fee 500
 
     // pool tick is -197975 at the pinned block: an in-range position, and one below the price (USDC only)
     int24 internal constant IN_LOWER = -198500;
@@ -215,6 +218,19 @@ abstract contract UniV3FlowBase is RouterTestBase {
 
     function _bal(address token, address who) internal view returns (uint256) {
         return token == address(0) ? who.balance : IERC20(token).balanceOf(who);
+    }
+
+    /// @dev What a full decrease of `tokenId` pays at spot in the WETH/USDC 0.05% pool (owed fees not included).
+    function _principalOf(uint256 tokenId) internal view returns (uint160 sqrtP, uint256 weth, uint256 usdc) {
+        (sqrtP,,,,,,) = IUniswapV3Pool(WETH_USDC_POOL).slot0();
+        (,,,,, int24 lo, int24 hi, uint128 liquidity,,,,) = INonfungiblePositionManager(NFPM).positions(tokenId);
+        (weth, usdc) = RebalanceMath.principal(sqrtP, lo, hi, liquidity);
+    }
+
+    /// @dev The spot swap that re-deposits all of `tokenId`'s principal in [lo, hi]: WETH in or USDC in, and how much.
+    function _balancing(uint256 tokenId, int24 lo, int24 hi) internal view returns (bool wethIn, uint256 amountIn) {
+        (uint160 sqrtP, uint256 weth, uint256 usdc) = _principalOf(tokenId);
+        return RebalanceMath.balancing(sqrtP, lo, hi, weth, usdc);
     }
 
     function _liquidityOf(uint256 tokenId) internal view returns (uint128 liquidity) {

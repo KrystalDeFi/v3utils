@@ -26,6 +26,7 @@ import {
     CompoundParams,
     HarvestParams
 } from "../../../src/router/RouterTypes.sol";
+import {RebalanceMath} from "../flows/RebalanceMath.sol";
 import {MockSwapRouter} from "../mocks/MockSwapRouter.sol";
 import {CoreHarness} from "../mocks/CoreHarness.sol";
 import {RouterTestBase} from "../RouterTestBase.sol";
@@ -225,13 +226,34 @@ abstract contract AeroFarmBase is RouterTestBase {
         p.mint = MintParams({tickLower: lower, tickUpper: upper, minLiquidity: 0, deadline: block.timestamp});
     }
 
+    /// @dev `_adjustParams` plus a spot fill that re-deposits the whole principal, as the backend builds a rebalance.
+    function _balancedAdjust(uint256 tokenId, address pool, int24 ts) internal returns (AdjustRangeParams memory p) {
+        p = _adjustParams(tokenId, pool, ts);
+        (uint160 sqrtP,,,,,) = ITestPool(pool).slot0();
+        (,, address token0, address token1,, int24 lower, int24 upper, uint128 liquidity,,,,) =
+            ITestAeroNfpm(NFPM).positions(tokenId);
+        (uint256 a0, uint256 a1) = RebalanceMath.principal(sqrtP, lower, upper, liquidity);
+        (bool zeroForOne, uint256 amountIn) = RebalanceMath.balancing(sqrtP, p.mint.tickLower, p.mint.tickUpper, a0, a1);
+        if (amountIn == 0) return p;
+        p.swaps = new SwapParams[](1);
+        p.swaps[0] = zeroForOne
+            ? _mockStep(token0, amountIn, token1, RebalanceMath.quote0(sqrtP, amountIn))
+            : _mockStep(token1, amountIn, token0, RebalanceMath.quote1(sqrtP, amountIn));
+        p.swaps[0].amountOutMin = 0;
+    }
+
     function _harvestParams(uint256 tokenId, address destToken, SwapParams[] memory swaps)
         internal
         pure
         returns (HarvestParams memory)
     {
         return HarvestParams({
-            nfpm: NFPM, tokenId: tokenId, swaps: swaps, destToken: destToken, performanceFeeX64: PERF_FEE_X64
+            nfpm: NFPM,
+            tokenId: tokenId,
+            swaps: swaps,
+            destToken: destToken,
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
     }
 
@@ -246,7 +268,8 @@ abstract contract AeroFarmBase is RouterTestBase {
             tokenId: tokenId,
             swaps: swaps,
             increase: IncreaseParams({minLiquidity: 0, deadline: block.timestamp}),
-            performanceFeeX64: PERF_FEE_X64
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
     }
 
