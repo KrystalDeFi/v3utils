@@ -334,20 +334,23 @@ contract DeployTest is RouterTestBase {
             script.verifierFlags(BASE),
             string.concat(
                 ' --chain 8453 --watch --verifier etherscan --verifier-url "https://api.etherscan.io/v2/api?chainid=8453"',
-                ' --etherscan-api-key "${VERIFIER_API_KEY_8453:-$ETHERSCAN_API_KEY}"'
+                ' --verifier-api-key "${VERIFIER_API_KEY_8453:-$ETHERSCAN_API_KEY}"'
             )
         );
         assertEq(
             script.verifierFlags(99901),
             string.concat(
                 ' --chain 99901 --watch --verifier custom --verifier-url "https://elysium.kinetiq.xyz/explorer/api"',
-                ' --etherscan-api-key "${VERIFIER_API_KEY_99901:-$ETHERSCAN_API_KEY}"'
+                ' --verifier-api-key "${VERIFIER_API_KEY_99901:-$ETHERSCAN_API_KEY}"'
             )
         );
         assertEq(
             script.verifierFlags(4663),
-            ' --chain 4663 --watch --verifier blockscout --verifier-url "https://robinhoodchain.blockscout.com/api/"',
-            "Blockscout takes no key"
+            string.concat(
+                ' --chain 4663 --watch --verifier blockscout --verifier-url "https://robinhoodchain.blockscout.com/api/"',
+                ' --verifier-api-key ""'
+            ),
+            "Blockscout gets no key, not .env's VERIFIER_API_KEY"
         );
     }
 

@@ -381,6 +381,7 @@ contract V3UtilsRouterScript is Script {
         console.log("CoreMint", d.coreMint);
         console.log("CoreModify", d.coreModify);
         for (uint256 i = 0; i < c.nfpms.length; i++) {
+            if (_seenKind(c, i)) continue;
             console.log(_adapterName(c.nfpms[i].kind), d.adapters[i]);
         }
         if (d.farm != address(0)) console.log("AeroGaugeFarm", d.farm);
@@ -397,6 +398,7 @@ contract V3UtilsRouterScript is Script {
         _writeAddress(chainId, "CoreMint", d.coreMint);
         _writeAddress(chainId, "CoreModify", d.coreModify);
         for (uint256 i = 0; i < c.nfpms.length; i++) {
+            if (_seenKind(c, i)) continue;
             _writeAddress(chainId, _adapterName(c.nfpms[i].kind), d.adapters[i]);
         }
         if (d.farm != address(0)) _writeAddress(chainId, "AeroGaugeFarm", d.farm);
@@ -487,8 +489,9 @@ contract V3UtilsRouterScript is Script {
         return false;
     }
 
-    /// @dev Always passes the URL: forge would otherwise read VERIFIER_URL from .env, which names a single chain's
-    /// explorer. The key is left for the shell to expand, so it never shows up in forge's output.
+    /// @dev Always passes the URL and the key: forge would otherwise read VERIFIER_URL and VERIFIER_API_KEY from .env,
+    /// which belong to a single chain, and VERIFIER_API_KEY wins over --etherscan-api-key. Blockscout gets an empty key.
+    /// The key is left for the shell to expand, so it never shows up in forge's output.
     function _verifierFlags(Config.Chain memory c, uint256 chainId) internal pure returns (string memory f) {
         string memory id = vm.toString(chainId);
         string memory url = c.verifierUrl;
@@ -497,9 +500,8 @@ contract V3UtilsRouterScript is Script {
         }
         f = string.concat(" --chain ", id, " --watch --verifier ", c.verifier);
         if (bytes(url).length > 0) f = string.concat(f, ' --verifier-url "', url, '"');
-        if (keccak256(bytes(c.verifier)) != keccak256("blockscout")) {
-            f = string.concat(f, ' --etherscan-api-key "${VERIFIER_API_KEY_', id, ':-$ETHERSCAN_API_KEY}"');
-        }
+        if (keccak256(bytes(c.verifier)) == keccak256("blockscout")) return string.concat(f, ' --verifier-api-key ""');
+        f = string.concat(f, ' --verifier-api-key "${VERIFIER_API_KEY_', id, ':-$ETHERSCAN_API_KEY}"');
     }
 
     // To ignore from test coverage
