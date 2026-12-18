@@ -88,11 +88,13 @@ deploy-everything:
 #   make record-v3router CHAINS=8453,10               check the live routers, then write their addresses to contracts.json
 #   make check-v3router  CHAINS=8453,10               compare the live routers with the config, roles included; run it
 #                                                     before the Safe calls lock()
-#   make verify-v3router CHAINS=8453,10               verify every contract on the explorers
+#   make verify-v3router CHAINS=8453,10               verify every deployed contract on its chain's explorer
+# Once the Safe is admin, a deploy still deploys what code is missing but leaves registrations and role grants to the
+# Safe: it writes broadcast/v3router-safe/<chainId>.json for the Safe app's Transaction Builder.
 # The deploy passes --start-fresh because the script reads from the chain what is missing; forge would otherwise refuse to
 # rerun after an interrupted broadcast.
-# Needs RPC_<chainId> for each chain (see sample.env). FORGE_FLAGS passes anything else to the deploy, e.g.
-# FORGE_FLAGS="--with-gas-price 20gwei".
+# Needs RPC_<chainId> for each chain, and to verify ETHERSCAN_API_KEY or VERIFIER_API_KEY_<chainId> (see sample.env).
+# FORGE_FLAGS passes anything else to the deploy, e.g. FORGE_FLAGS="--with-gas-price 20gwei".
 .PHONY: dryrun-v3router deploy-v3router record-v3router check-v3router verify-v3router v3router-args
 V3ROUTER_SCRIPT = FOUNDRY_PROFILE=v3router forge script script/V3UtilsRouter.s.sol:V3UtilsRouterScript
 v3router-args:
@@ -109,6 +111,7 @@ check-v3router: v3router-args
 	$(V3ROUTER_SCRIPT) --sig 'check(uint256[])' '[$(CHAINS)]'
 verify-v3router: v3router-args
 	@out=$$($(V3ROUTER_SCRIPT) --sig 'verify(uint256[])' '[$(CHAINS)]') || { echo "$$out"; exit 1; }; \
+	printf '%s\n' "$$out" | sed -n 's/^ *\(skip: \)/\1/p'; \
 	printf '%s\n' "$$out" | sed -n 's/^ *\(forge verify-contract\)/\1/p' | { rc=0; while IFS= read -r cmd; do \
 		echo "$$cmd"; FOUNDRY_PROFILE=v3router sh -c "$$cmd" </dev/null || rc=1; \
 	done; exit $$rc; }

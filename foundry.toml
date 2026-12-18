@@ -6,7 +6,10 @@ optimizer = true
 optimizer_runs = 200
 # See more config options https://github.com/foundry-rs/foundry/tree/master/config
 solc = "0.8.15"
-fs_permissions = [{ access = "read", path = "./script/config" }]
+fs_permissions = [
+    { access = "read", path = "./script/config" },
+    { access = "read-write", path = "./broadcast/v3router-safe" },
+]
 
 # V3UtilsRouter deploys (`make *-v3router`). bytecode_hash = "none" keeps the source/settings hash out of the bytecode,
 # so the router's CREATE2 address moves only when its code does, not on a comment, remapping or dependency change.
@@ -23,6 +26,7 @@ evm_version = "cancun"
 fs_permissions = [
     { access = "read", path = "./script/config" },
     { access = "read-write", path = "./contracts.json" },
+    { access = "read-write", path = "./broadcast/v3router-safe" },
 ]
 
 [profile.v3utilslinker]

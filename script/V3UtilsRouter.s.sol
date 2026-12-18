@@ -2,6 +2,7 @@
 pragma solidity ^0.8.0;
 
 import "forge-std/Script.sol";
+import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {V3UtilsRouter} from "../src/router/V3UtilsRouter.sol";
 import {CoreMint} from "../src/router/modules/CoreMint.sol";
 import {CoreModify} from "../src/router/modules/CoreModify.sol";
@@ -27,6 +28,9 @@ interface ISafe {
 /// configured operators and DEFAULT_ADMIN_ROLE + ADMIN_ROLE to the Safe, then the deployer renounces both. The deployer
 /// is admin only in between (registration needs ADMIN_ROLE) and holds no role at the end. Never calls `lock()`.
 ///
+/// Once the Safe is admin, the deployer still deploys any missing code, and the registrations and role grants only the
+/// Safe can make go to a Safe Transaction Builder batch, `broadcast/v3router-safe/<chainId>.json`.
+///
 /// Everything is CREATE2 through the canonical factory, so the same router code has one address on every chain (changed
 /// code is a new router at a new address), and a rerun skips what is already there: after a run that stopped halfway, run
 /// it again. forge simulates every chain before it sends anything, so a failed requirement on any chain means no
@@ -42,6 +46,9 @@ contract V3UtilsRouterScript is Script {
 
     bytes32 public constant SALT = keccak256("krystal.V3UtilsRouter");
     string internal constant ADDRESSES = "contracts.json";
+
+    /// @dev Router calls left to the Safe on the chain being deployed.
+    bytes[] internal safeCalls;
 
     // ---------------------------------------------------------------- entry points
 
@@ -79,21 +86,25 @@ contract V3UtilsRouterScript is Script {
         }
     }
 
-    /// @notice Prints one `forge verify-contract` command per contract and chain. The API key stays a shell variable.
-    function verify(uint256[] calldata chainIds) external view {
+    /// @notice Prints one `forge verify-contract` command per deployed contract and chain, and a `skip:` line for each
+    /// one not deployed. The API key stays a shell variable.
+    function verify(uint256[] calldata chainIds) external {
         address deployer = Config.deployer(Config.load());
         for (uint256 i = 0; i < chainIds.length; i++) {
+            _fork(chainIds[i]);
             _printVerify(chainIds[i], deployer);
         }
     }
 
     // ---------------------------------------------------------------- one chain (the current fork)
 
-    /// @notice Deploys on the current chain, or finishes a deployment that stopped halfway.
+    /// @notice Deploys on the current chain, or finishes a deployment that stopped halfway. After the hand-over, writes
+    /// what only the Safe can change to a Safe batch instead.
     function deploy(uint256 chainId, address deployer) public returns (Deployment memory d) {
         Config.Chain memory c = _config(chainId);
         _preflight(c, chainId, deployer);
         d = predict(chainId, deployer);
+        delete safeCalls;
 
         vm.startBroadcast(deployer);
         _create(_routerCode(deployer));
@@ -113,7 +124,8 @@ contract V3UtilsRouterScript is Script {
         _handOver(c, d.router, deployer);
         vm.stopBroadcast();
 
-        checkChain(chainId, deployer);
+        if (safeCalls.length == 0) checkChain(chainId, deployer);
+        else _writeSafeBatch(c, chainId, address(d.router));
         _log(c, d);
     }
 
@@ -212,14 +224,12 @@ contract V3UtilsRouterScript is Script {
         (bytes4[6] memory sels, address[6] memory modules) = _flows(d);
         for (uint256 i = 0; i < sels.length; i++) {
             if (d.router.module(sels[i]) == modules[i]) continue;
-            _requireAdmin(d.router, deployer);
-            d.router.setModule(sels[i], modules[i]);
+            _admin(d.router, deployer, abi.encodeCall(V3UtilsRouter.setModule, (sels[i], modules[i])));
         }
         bytes4[4] memory auto_ = _autoSelectors();
         for (uint8 i = 0; i < auto_.length; i++) {
             if (d.router.autoSelector(i) == auto_[i]) continue;
-            _requireAdmin(d.router, deployer);
-            d.router.setAutoSelector(i, auto_[i]);
+            _admin(d.router, deployer, abi.encodeCall(V3UtilsRouter.setAutoSelector, (i, auto_[i])));
         }
     }
 
@@ -227,13 +237,11 @@ contract V3UtilsRouterScript is Script {
         for (uint256 i = 0; i < c.nfpms.length; i++) {
             address nfpm = c.nfpms[i].nfpm;
             if (d.router.adapter(nfpm) != d.adapters[i]) {
-                _requireAdmin(d.router, deployer);
-                d.router.setAdapter(nfpm, d.adapters[i]);
+                _admin(d.router, deployer, abi.encodeCall(V3UtilsRouter.setAdapter, (nfpm, d.adapters[i])));
             }
             address farm = _farmOf(c, d, i);
             if (d.router.farm(nfpm) != farm) {
-                _requireAdmin(d.router, deployer);
-                d.router.setFarm(nfpm, farm);
+                _admin(d.router, deployer, abi.encodeCall(V3UtilsRouter.setFarm, (nfpm, farm)));
             }
         }
     }
@@ -251,12 +259,22 @@ contract V3UtilsRouterScript is Script {
 
     function _grant(V3UtilsRouter r, bytes32 role, address account, address deployer) internal {
         if (r.hasRole(role, account)) return;
-        require(r.hasRole(r.DEFAULT_ADMIN_ROLE(), deployer), "already handed over: the Safe must make this change");
-        r.grantRole(role, account);
+        if (r.hasRole(r.DEFAULT_ADMIN_ROLE(), deployer)) r.grantRole(role, account);
+        else safeCalls.push(abi.encodeCall(IAccessControl.grantRole, (role, account)));
     }
 
-    function _requireAdmin(V3UtilsRouter r, address deployer) internal view {
-        require(r.hasRole(r.ADMIN_ROLE(), deployer), "already handed over: the Safe must make this change");
+    /// @dev An ADMIN_ROLE call: made by the deployer before the hand-over, left to the Safe after it.
+    function _admin(V3UtilsRouter r, address deployer, bytes memory data) internal {
+        if (!r.hasRole(r.ADMIN_ROLE(), deployer)) {
+            safeCalls.push(data);
+            return;
+        }
+        (bool ok, bytes memory ret) = address(r).call(data);
+        if (!ok) {
+            assembly {
+                revert(add(ret, 32), mload(ret))
+            }
+        }
     }
 
     // ---------------------------------------------------------------- tables
@@ -318,6 +336,11 @@ contract V3UtilsRouterScript is Script {
     /// @dev Overridden by tests.
     function _config(uint256 chainId) internal view virtual returns (Config.Chain memory) {
         return Config.chain(Config.load(), chainId);
+    }
+
+    /// @dev Overridden by tests, so they never overwrite a batch waiting for the Safe.
+    function _safeBatchDir() internal view virtual returns (string memory) {
+        return "broadcast/v3router-safe/";
     }
 
     /// @dev The RPC is keyed by chain id, and the node must agree.
@@ -387,6 +410,44 @@ contract V3UtilsRouterScript is Script {
         console.log(name, at);
     }
 
+    /// @dev The Safe app's Transaction Builder loads this file; the calls run in order, in one transaction.
+    function _writeSafeBatch(Config.Chain memory c, uint256 chainId, address router) internal {
+        string memory txs;
+        for (uint256 i = 0; i < safeCalls.length; i++) {
+            txs = string.concat(
+                txs,
+                i == 0 ? "" : ",",
+                '{"to":"',
+                vm.toString(router),
+                '","value":"0","data":"',
+                vm.toString(safeCalls[i]),
+                '","contractMethod":null,"contractInputsValues":null}'
+            );
+        }
+        string memory id = vm.toString(chainId);
+        string memory dir = _safeBatchDir();
+        string memory path = string.concat(dir, id, ".json");
+        vm.createDir(dir, true);
+        vm.writeFile(
+            path,
+            string.concat(
+                '{"version":"1.0","chainId":"',
+                id,
+                '","createdAt":0,"meta":{"name":"V3UtilsRouter ',
+                c.name,
+                '","description":"","txBuilderVersion":"1.18.0","createdFromSafeAddress":"',
+                vm.toString(c.admin),
+                '"},"transactions":[',
+                txs,
+                "]}\n"
+            )
+        );
+        console.log("== the Safe must execute", safeCalls.length, "calls on", c.name);
+        console.log(
+            string.concat("   Safe app > Transaction Builder > load ", path, ", then make record-v3router CHAINS=", id)
+        );
+    }
+
     function _printVerify(uint256 chainId, address deployer) internal view {
         Config.Chain memory c = _config(chainId);
         Deployment memory d = predict(chainId, deployer);
@@ -404,7 +465,15 @@ contract V3UtilsRouterScript is Script {
         }
     }
 
-    function _printVerify(address at, string memory id, bytes memory args, string memory flags) internal pure {
+    function _printVerify(address at, string memory id, bytes memory args, string memory flags) internal view {
+        if (at.code.length == 0) {
+            console.log(
+                string.concat(
+                    "skip: ", id, " is not deployed at ", vm.toString(at), " on chain ", vm.toString(block.chainid)
+                )
+            );
+            return;
+        }
         string memory cmd = string.concat("forge verify-contract ", vm.toString(at), " ", id);
         if (args.length > 0) cmd = string.concat(cmd, " --constructor-args ", vm.toString(args));
         console.log(string.concat(cmd, flags));
@@ -417,15 +486,18 @@ contract V3UtilsRouterScript is Script {
         return false;
     }
 
-    /// @dev The key is left for the shell to expand, so it never shows up in forge's output.
+    /// @dev Always passes the URL: forge would otherwise read VERIFIER_URL from .env, which names a single chain's
+    /// explorer. The key is left for the shell to expand, so it never shows up in forge's output.
     function _verifierFlags(Config.Chain memory c, uint256 chainId) internal pure returns (string memory f) {
         string memory id = vm.toString(chainId);
+        string memory url = c.verifierUrl;
+        if (bytes(url).length == 0 && keccak256(bytes(c.verifier)) == keccak256("etherscan")) {
+            url = string.concat("https://api.etherscan.io/v2/api?chainid=", id);
+        }
         f = string.concat(" --chain ", id, " --watch --verifier ", c.verifier);
-        if (bytes(c.verifierUrl).length > 0) f = string.concat(f, " --verifier-url ", c.verifierUrl);
+        if (bytes(url).length > 0) f = string.concat(f, ' --verifier-url "', url, '"');
         if (keccak256(bytes(c.verifier)) != keccak256("blockscout")) {
-            f = string.concat(
-                f, ' --etherscan-api-key "${VERIFIER_API_KEY_', id, ':-${VERIFIER_API_KEY:-$ETHERSCAN_API_KEY}}"'
-            );
+            f = string.concat(f, ' --etherscan-api-key "${VERIFIER_API_KEY_', id, ':-$ETHERSCAN_API_KEY}"');
         }
     }
 

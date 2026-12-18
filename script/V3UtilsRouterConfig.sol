@@ -33,7 +33,7 @@ library V3UtilsRouterConfig {
         address aeroRewardToken; // AERO on Base, the leaf voter's RECEIPT_TOKEN (xAERO) elsewhere
         bool aeroCompound; // only AERO can be swapped, so only Base compounds
         string verifier; // forge verify-contract --verifier
-        string verifierUrl; // empty: forge derives it from the chain id
+        string verifierUrl; // empty with etherscan: Etherscan v2 for the chain id
     }
 
     string internal constant PATH = "script/config/v3router.json";

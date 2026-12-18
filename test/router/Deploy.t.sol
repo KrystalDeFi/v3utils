@@ -40,6 +40,10 @@ contract ScriptHarness is V3UtilsRouterScript {
         return overridden ? override_ : Config.chain(Config.load(), chainId);
     }
 
+    function _safeBatchDir() internal pure override returns (string memory) {
+        return "broadcast/v3router-safe/test/";
+    }
+
     function parse(string memory json, uint256 chainId) external view returns (Config.Chain memory) {
         return Config.chain(json, chainId);
     }
@@ -47,11 +51,18 @@ contract ScriptHarness is V3UtilsRouterScript {
     function routerCode(address deployer_) external pure returns (bytes memory) {
         return _routerCode(deployer_);
     }
+
+    function verifierFlags(uint256 chainId) external view returns (string memory) {
+        return _verifierFlags(Config.chain(Config.load(), chainId), chainId);
+    }
 }
 
 /// @notice Runs the deploy script with its real config on forks (cancun: the Aero farm reads the gauge factory).
 contract DeployTest is RouterTestBase {
     address internal constant UNI_NFPM = 0x03a520b32C04BF3bEEf7BEb72E919cf822Ed34f1;
+    address internal constant PANCAKE_NFPM = 0x46A15B0b27311cedF172AB29E4f4766fbE7F4364;
+    address internal constant SUSHI_NFPM = 0x80C7DD17B01855a6D2347444a0FCC36136a314de;
+    address internal constant SLIPSTREAM_NFPM = 0x827922686190790b37229fd06084350E74485b72;
     uint256 internal constant BASE = 8453;
 
     // written out, not read from the config, so a wrong config fails
@@ -115,8 +126,17 @@ contract DeployTest is RouterTestBase {
         assertEq(r.autoSelector(uint8(AutoAction.AUTO_HARVEST)), ICoreModify.harvest.selector, "AUTO_HARVEST");
         assertEq(r.autoSelector(4), bytes4(0), "nothing else mapped");
 
-        assertEq(r.adapter(AERO_NFPM), d.adapters[0]);
+        address uni = r.adapter(UNI_NFPM);
+        assertGt(uni.code.length, 0, "Uniswap v3");
+        assertEq(r.adapter(PANCAKE_NFPM), uni, "Pancake v3 on the Uniswap adapter");
+        assertEq(r.adapter(SUSHI_NFPM), uni, "Sushi v3 on the Uniswap adapter");
+        address aero = r.adapter(AERO_NFPM);
+        assertTrue(aero != uni && aero.code.length > 0, "Aero");
+        assertEq(r.adapter(SLIPSTREAM_NFPM), aero, "legacy Slipstream on the Aerodrome adapter");
+
+        assertEq(r.farm(UNI_NFPM), address(0), "no farm for Uniswap");
         assertEq(r.farm(AERO_NFPM), d.farm);
+        assertEq(r.farm(SLIPSTREAM_NFPM), d.farm, "every Aerodrome NFPM gets the farm");
         assertEq(AeroGaugeFarm(d.farm).gaugeFactory(), AERO_GAUGE_FACTORY);
         assertTrue(AeroGaugeFarm(d.farm).compoundEnabled());
 
@@ -125,19 +145,6 @@ contract DeployTest is RouterTestBase {
         assertEq(r.maxFeeX64(FeeType.PERFORMANCE_FEE), 5902958103587057000);
         assertEq(r.feeTaker(), FEE_TAKER);
         assertFalse(r.locked(), "never locked");
-    }
-
-    function test_deploy_farmOnlyOnAerodromeNfpms() public {
-        Config.Chain memory c = _baseConfig();
-        Config.Nfpm memory aero = c.nfpms[0];
-        c.nfpms = new Config.Nfpm[](2);
-        c.nfpms[0] = Config.Nfpm(UNI_NFPM, Config.Kind.Uni);
-        c.nfpms[1] = aero;
-        script.setConfig(c);
-        V3UtilsRouter r = script.deploy(BASE, deployer).router;
-        assertEq(r.farm(UNI_NFPM), address(0));
-        assertGt(r.farm(AERO_NFPM).code.length, 0);
-        assertTrue(r.adapter(UNI_NFPM) != r.adapter(AERO_NFPM));
     }
 
     function test_sameRouterAddressOnEveryChain_boundToTheDeployer() public {
@@ -190,13 +197,40 @@ contract DeployTest is RouterTestBase {
         _assertNoRole(r, copycat);
     }
 
-    function test_afterHandOver_aConfigChangeIsLeftToTheSafe() public {
-        script.deploy(BASE, deployer);
+    /// @dev Like Base: deployed and handed over with the Aero NFPM only, then the config adds NFPMs and an operator.
+    function test_afterHandOver_theDeployLeavesTheChangesToASafeBatch() public {
         Config.Chain memory c = _baseConfig();
-        c.operators[1] = makeAddr("dpNewOperator");
+        Config.Chain memory first = _baseConfig();
+        first.nfpms = new Config.Nfpm[](1);
+        first.nfpms[0] = Config.Nfpm(AERO_NFPM, Config.Kind.Aerodrome);
+        script.setConfig(first);
+        V3UtilsRouter r = script.deploy(BASE, deployer).router;
+
+        address newOperator = makeAddr("dpNewOperator");
+        c.operators[1] = newOperator;
         script.setConfig(c);
-        vm.expectRevert(bytes("already handed over: the Safe must make this change"));
-        script.deploy(BASE, deployer);
+        V3UtilsRouterScript.Deployment memory d = script.deploy(BASE, deployer);
+        assertEq(r.adapter(UNI_NFPM), address(0), "the deployer changed nothing");
+        assertFalse(r.hasRole(r.OPERATOR_ROLE(), newOperator));
+        for (uint256 i = 0; i < d.adapters.length; i++) {
+            assertGt(d.adapters[i].code.length, 0, "the deployer deployed every adapter");
+        }
+
+        string memory batch = vm.readFile("broadcast/v3router-safe/test/8453.json");
+        assertEq(vm.parseJsonString(batch, ".chainId"), "8453");
+        assertEq(vm.parseJsonAddress(batch, ".meta.createdFromSafeAddress"), SAFE);
+        uint256 n;
+        for (; vm.keyExistsJson(batch, string.concat(".transactions[", vm.toString(n), "]")); n++) {
+            string memory t = string.concat(".transactions[", vm.toString(n), "]");
+            assertEq(vm.parseJsonAddress(batch, string.concat(t, ".to")), address(r));
+            vm.prank(SAFE);
+            (bool ok,) = address(r).call(vm.parseJsonBytes(batch, string.concat(t, ".data")));
+            assertTrue(ok, "a Safe call failed");
+        }
+        // 7 new NFPMs, 4 of them Aerodrome (adapter + farm), and the operator
+        assertEq(n, 7 + 4 + 1);
+        script.checkChain(BASE, deployer);
+        assertTrue(r.hasRole(r.OPERATOR_ROLE(), newOperator));
     }
 
     function test_check_catchesADeployerRole_andDrift() public {
@@ -280,10 +314,41 @@ contract DeployTest is RouterTestBase {
         script.parse(_with('"nativeMode": "1"'), BASE);
 
         vm.expectRevert(bytes("unknown NFPM kind: nope"));
-        script.parse(_with('"nfpms": {"0x4857DB576eE0e45F10525eC59527BfD10beeC60b": "nope"}'), BASE);
+        script.parse(
+            vm.replace(
+                Config.load(),
+                '"0x03a520b32C04BF3bEEf7BEb72E919cf822Ed34f1": "uni"',
+                '"0x03a520b32C04BF3bEEf7BEb72E919cf822Ed34f1": "nope"'
+            ),
+            BASE
+        );
 
         vm.expectRevert(bytes("missing .chains.8453.swapRouter"));
         script.parse(vm.replace(Config.load(), '"swapRouter": "0x6fD481970744F9Bc0044a81859FD92431a2Dd67D",', ""), BASE);
+    }
+
+    /// @dev Each chain's explorer and key, whatever single-chain VERIFIER_URL .env holds.
+    function test_verify_eachChainItsOwnExplorer() public {
+        vm.setEnv("VERIFIER_URL", "https://elysium.kinetiq.xyz/explorer/api");
+        assertEq(
+            script.verifierFlags(BASE),
+            string.concat(
+                ' --chain 8453 --watch --verifier etherscan --verifier-url "https://api.etherscan.io/v2/api?chainid=8453"',
+                ' --etherscan-api-key "${VERIFIER_API_KEY_8453:-$ETHERSCAN_API_KEY}"'
+            )
+        );
+        assertEq(
+            script.verifierFlags(99901),
+            string.concat(
+                ' --chain 99901 --watch --verifier custom --verifier-url "https://elysium.kinetiq.xyz/explorer/api"',
+                ' --etherscan-api-key "${VERIFIER_API_KEY_99901:-$ETHERSCAN_API_KEY}"'
+            )
+        );
+        assertEq(
+            script.verifierFlags(4663),
+            ' --chain 4663 --watch --verifier blockscout --verifier-url "https://robinhoodchain.blockscout.com/api/"',
+            "Blockscout takes no key"
+        );
     }
 
     /// @dev The real config with one more entry in Base's block.
