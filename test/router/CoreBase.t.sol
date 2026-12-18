@@ -14,7 +14,7 @@ import {
     MintParams
 } from "../../src/router/RouterTypes.sol";
 import {StructHash} from "../../src/StructHash.sol";
-import {CoreHarness, MockGauge, MockCustodyFarm} from "./mocks/CoreHarness.sol";
+import {CoreHarness, MockGauge, MockCustodyFarm, MockCustodyAdapter} from "./mocks/CoreHarness.sol";
 import {MockSwapRouter} from "./mocks/MockSwapRouter.sol";
 import {
     MockToken,
@@ -730,6 +730,21 @@ contract CoreBaseTest is Test {
         assertEq(address(arc).balance, scale - 1, "dust never released");
     }
 
+    /// ENSHRINED, `weth` tracked but not native: router dust (anyone can leave some) must not cost the call a unit.
+    /// The call's `weth` moves in whole units, so `weth` starts at the floor and an exact full `amountIn` still fits.
+    function test_enshrined_wethOnlyFlow_dustCostsNothing() public {
+        MockEnshrinedNative usdc = new MockEnshrinedNative(6);
+        V3UtilsRouter arc = _deployRouter(address(usdc), 1);
+        vm.deal(address(arc), 1);
+        vm.deal(alice, 100e6 * 1e12);
+        vm.prank(alice);
+        usdc.approve(address(arc), type(uint256).max);
+        SwapParams memory s = _step(address(usdc), 100e6, address(tokenB), 0, 1);
+        _flow(arc, alice, 0, _addrs(address(usdc), address(tokenB)), _inputs(address(usdc), 100e6), _swaps(s));
+        assertEq(usdc.balanceOf(address(arc)), 0, "no USDC left on the router");
+        assertEq(address(arc).balance, 1, "dust unchanged");
+    }
+
     /// A registered NFPM answers ERC20 `approve`, so it can never be a ledger token (and so never a swap leg).
     function test_open_rejectsRegisteredNfpm() public {
         MockERC721 nfpm = new MockERC721();
@@ -803,12 +818,20 @@ contract CoreBaseTest is Test {
 
     // ------------------------------------------------------------------ custody
 
+    event BeforeCustody(address nfpm, uint256 tokenId, address holder);
+
+    /// A wallet position is taken after the adapter's `beforeCustody`, which still sees it in the wallet.
     function test_take_wallet_and_notHolder() public {
         MockERC721 nfpm = new MockERC721();
         nfpm.mint(alice, 1);
         vm.prank(alice);
         nfpm.setApprovalForAll(address(router), true);
+        address adapter = address(new MockCustodyAdapter());
+        vm.prank(admin);
+        router.setAdapter(address(nfpm), adapter);
 
+        vm.expectEmit(address(router));
+        emit BeforeCustody(address(nfpm), 1, alice);
         vm.prank(alice);
         bytes memory ret = router.execute(abi.encodeCall(CoreHarness.takeAndPutBack, (address(nfpm), 1)));
         (bool staked, address heldBy) = abi.decode(ret, (bool, address));
