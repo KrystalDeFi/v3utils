@@ -154,6 +154,8 @@ async function extractContractsForChain(chainId) {
 
     for (const scriptDir of scriptDirs) {
       if (!scriptDir.isDirectory()) continue;
+      // `make record-v3router` writes these
+      if (scriptDir.name === 'V3UtilsRouter.s.sol') continue;
 
       const runLatestPath = path.join(
         broadcastPath,
@@ -219,7 +221,7 @@ async function main() {
 
     // Update chains from broadcast
     for (const chainId of Object.keys(allContracts)) {
-      mergedData[chainId] = allContracts[chainId];
+      mergedData[chainId] = { ...existingData[chainId], ...allContracts[chainId] };
     }
 
     // Sort chain IDs numerically for deterministic output
