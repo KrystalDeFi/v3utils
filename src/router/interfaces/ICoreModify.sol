@@ -42,7 +42,8 @@ interface ICoreModify {
     event Harvest(address indexed nfpm, uint256 indexed tokenId, address token, uint256 amount);
 
     /// @notice Takes the account's position, collects its earned fees (PERFORMANCE_FEE on them) and, unless
-    /// `compoundFees`, pays them to the account before anything else; then removes all its liquidity (PROTOCOL_FEE and
+    /// `compoundFees`, pays them to the account before anything else, with a staked position's farm rewards its unstake
+    /// paid the router (PERFORMANCE_FEE on them too); then removes all its liquidity (PROTOCOL_FEE and
     /// GAS_FEE on that principal), runs `swaps`, and mints `mint`'s range from everything the call holds of the pool's
     /// tokens (`minLiquidity` checked). The new NFT goes where the old one came from; the old, empty NFT goes to the
     /// wallet. Leftovers go to the account.

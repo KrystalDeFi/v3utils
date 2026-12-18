@@ -97,9 +97,11 @@ contract CoreModify is ICoreModify, CoreBase {
     }
 
     /// @inheritdoc ICoreModify
-    /// @dev Without `compoundFees` the net earned fees go to the account before the swaps, so the swaps, `amountIn == 0`
-    /// ones included, only ever see the principal (v4utils GHSA-v6cm). The principal is removed with no amount
-    /// minimums (as v4utils); `mint.minLiquidity` is the flow's slippage bound, and `mint.deadline` serves both.
+    /// @dev Without `compoundFees` everything earned goes to the account before the principal is removed: the net
+    /// trading fees and, for a staked position, the net farm reward its unstake paid (all the call holds by then). So
+    /// the swaps, `amountIn == 0` ones included, only ever see the principal (v4utils GHSA-v6cm). The principal is
+    /// removed with no amount minimums (as v4utils); `mint.minLiquidity` is the flow's slippage bound, and
+    /// `mint.deadline` serves both.
     function adjustRange(AdjustRangeParams calldata params)
         external
         onlyDelegateCall
@@ -108,11 +110,8 @@ contract CoreModify is ICoreModify, CoreBase {
         (Target memory t, Position memory pos) = _target(params.nfpm, params.tokenId);
         (address farm, Ledger memory l) = _openAndTake(params.swaps, t, t.token0, params.performanceFeeX64);
 
-        uint256[] memory fees = _collectFees(l, t, params.performanceFeeX64, 0);
-        if (!params.compoundFees) {
-            _pay(l, t.token0, t.account, fees[0]);
-            _pay(l, t.token1, t.account, fees[1]);
-        }
+        _collectFees(l, t, params.performanceFeeX64, 0);
+        if (!params.compoundFees) _close(l, t.account);
         if (pos.liquidity != 0) {
             _withdraw(l, t, pos.liquidity, 0, 0, params.mint.deadline, params.protocolFeeX64, params.gasFeeX64);
         }

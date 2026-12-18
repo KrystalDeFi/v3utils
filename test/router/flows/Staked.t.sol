@@ -259,6 +259,53 @@ contract StakedTest is AeroFarmBase {
         router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
     }
 
+    /// @dev Adjusts the staker's AERO/WETH position (the reward is token0) into a range above the price, which takes
+    /// only AERO: whatever AERO the call holds at the mint goes into the new position, the rest to the staker.
+    /// Returns the net reward the unstake paid and the AERO the staker received.
+    function _adjustAeroPoolAbovePrice(bool compoundFees) internal returns (uint256 rewardNet, uint256 aeroToStaker) {
+        _approveGauge(staker, GAUGE_AW, true);
+        uint256 tokenId = _mint(staker, _mintParams(_key(AERO, WETH, TS_AW), POOL_AW, 1_000e18, 1 ether, true));
+        _pastPenalty(GAUGE_AW);
+        uint256 emissions = _earned(GAUGE_AW, staker, tokenId);
+        assertGt(emissions, 1e12, "no emissions accrued");
+        rewardNet = emissions - _fee(emissions, PERF_FEE_X64);
+
+        AdjustRangeParams memory p = _adjustParams(tokenId, POOL_AW, TS_AW);
+        (, int24 tick,,,,) = ITestPool(POOL_AW).slot0();
+        p.mint.tickLower = (tick / TS_AW) * TS_AW + TS_AW;
+        p.mint.tickUpper = p.mint.tickLower + 10 * TS_AW;
+        p.compoundFees = compoundFees;
+        p.performanceFeeX64 = PERF_FEE_X64;
+        uint256 before = _bal(AERO, staker);
+        vm.prank(staker);
+        router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
+        aeroToStaker = _bal(AERO, staker) - before;
+        _assertRouterClean(_flowTokens());
+    }
+
+    function test_adjustRange_staked_noCompoundFees_rewardPoolToken_toAccount() public {
+        (uint256 rewardNet, uint256 aeroToStaker) = _adjustAeroPoolAbovePrice(false);
+        assertApproxEqAbs(aeroToStaker, rewardNet, 10, "the net reward, not the new range");
+    }
+
+    function test_adjustRange_staked_compoundFees_rewardPoolToken_intoNewRange() public {
+        (, uint256 aeroToStaker) = _adjustAeroPoolAbovePrice(true);
+        assertLe(aeroToStaker, 10, "the reward went into the new range");
+    }
+
+    /// @dev Without compoundFees the reward is the account's before any swap runs: a step spending it finds nothing.
+    function test_adjustRange_staked_noCompoundFees_rewardNotSwappable() public {
+        uint256 tokenId = _stakedA();
+        uint256 emissions = _earned(GAUGE_A, staker, tokenId);
+        AdjustRangeParams memory p = _adjustParams(tokenId, POOL_A, TS_A);
+        p.performanceFeeX64 = PERF_FEE_X64;
+        p.swaps = new SwapParams[](1);
+        p.swaps[0] = _mockStep(AERO, emissions - _fee(emissions, PERF_FEE_X64), WETH, 0.0003 ether);
+        vm.prank(staker);
+        vm.expectRevert(IRouterErrors.AmountError.selector);
+        router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
+    }
+
     // ------------------------------------------------------------------ compound
 
     /// @dev Claim (25% PERFORMANCE_FEE on the AERO claimed), swap two thirds of the net reward into the pool's tokens,

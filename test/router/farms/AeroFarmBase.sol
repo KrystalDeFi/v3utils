@@ -86,6 +86,10 @@ abstract contract AeroFarmBase is RouterTestBase {
     address internal constant GAUGE_A = 0x46a9dCa72D78366571bE583aa69C1DC16E6889fB;
     address internal constant POOL_A = 0x4A7af46bC8aBc00048c6c7920a1488DAF568366c;
     int24 internal constant TS_A = 50;
+    // Base: gauge AW, AERO/WETH tickSpacing 200 (the reward, AERO, is token0)
+    address internal constant GAUGE_AW = 0xb1b27a2fa4E67a6d0Ee1aA9De97c8b1DDF54FDD4;
+    address internal constant POOL_AW = 0xc85D5CB72d1aaD6f152A8decAd228AE4A59Ac9B3;
+    int24 internal constant TS_AW = 200;
     // Base: AERO/USDC tickSpacing 1 has a pool but no gauge at the pinned block
     address internal constant POOL_NO_GAUGE = 0xb27460d0e2B4eC0fd2b2c29f0c2B29D4C045f863;
     int24 internal constant TS_NO_GAUGE = 1;

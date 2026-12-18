@@ -399,7 +399,7 @@ abstract contract CoreBase is IRouterErrors {
     /// included, so an over-cap `feeX64` always reverts `TooMuchFee()`. Without `approveForClaim` the gauge pays the
     /// emissions straight to the account, so there is nothing here to charge. When `reward` is also a pool token, the
     /// net emissions stay in the flow as that pool token (swapped, added or withdrawn with the rest) rather than being
-    /// paid out on their own.
+    /// paid out on their own, except in an `adjustRange` without `compoundFees`, which pays them out first.
     function _bringCharged(
         Ledger memory l,
         address nfpm,
