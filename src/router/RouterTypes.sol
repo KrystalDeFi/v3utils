@@ -51,6 +51,20 @@ struct Position {
     uint128 liquidity;
 }
 
+/// @notice What the router hands the validator: the target position as the router read it (via its adapter) and the
+/// pool's current price.
+struct PositionView {
+    address nfpm;
+    uint256 tokenId;
+    Position position;
+    uint160 sqrtPriceX96;
+    int24 tick;
+    int24 tickSpacing;
+    address reward; // the farm's reward token when the position is staked, else address(0)
+    address weth; // the router's wrapped native, for pricing native as weth
+    uint160 refSqrtPriceX96; // recorded trigger reference of a descendant position; 0 = no record
+}
+
 struct MintParams {
     int24 tickLower;
     int24 tickUpper;
@@ -132,6 +146,7 @@ struct HarvestParams {
     uint256 tokenId;
     SwapParams[] swaps;
     address destToken;
-    uint64 performanceFeeX64;    /// @dev As `CompoundParams.gasFeeX64`.
+    uint64 performanceFeeX64;
+    /// @dev As `CompoundParams.gasFeeX64`.
     uint64 gasFeeX64;
 }

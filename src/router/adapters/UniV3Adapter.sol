@@ -5,6 +5,7 @@ import "v3-core/interfaces/IUniswapV3Factory.sol";
 import "v3-core/interfaces/pool/IUniswapV3PoolImmutables.sol";
 import "v3-periphery/interfaces/INonfungiblePositionManager.sol";
 import {AdapterBase} from "./AdapterBase.sol";
+import {PoolStateLib} from "./PoolStateLib.sol";
 import {PoolKey, Position} from "../RouterTypes.sol";
 
 /// @notice Adapter for Uniswap-v3-style NFPMs (Uniswap v3, Pancake v3, Sushi v3 and other forks that keep the
@@ -33,7 +34,20 @@ contract UniV3Adapter is AdapterBase {
     }
 
     function pool(address nfpm, PoolKey calldata key) external payable onlyDelegateCall returns (address) {
+        return _pool(nfpm, key);
+    }
+
+    function _pool(address nfpm, PoolKey memory key) internal view returns (address) {
         return IUniswapV3Factory(INonfungiblePositionManager(nfpm).factory()).getPool(key.token0, key.token1, key.fee);
+    }
+
+    function poolState(address nfpm, PoolKey calldata key)
+        external
+        payable
+        onlyDelegateCall
+        returns (uint160 sqrtPriceX96, int24 tick, int24 tickSpacing)
+    {
+        return PoolStateLib.read(_pool(nfpm, key), bytes4(keccak256("slot0()")));
     }
 
     function mint(

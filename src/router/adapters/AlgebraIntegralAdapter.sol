@@ -4,6 +4,7 @@ pragma solidity ^0.8.0;
 import {INonfungiblePositionManager as INfpm} from "../../Nfpm.sol";
 import {PoolKey, Position} from "../RouterTypes.sol";
 import {AdapterBase} from "./AdapterBase.sol";
+import {PoolStateLib} from "./PoolStateLib.sol";
 
 interface IIntegralNfpm {
     function factory() external view returns (address);
@@ -58,6 +59,10 @@ contract AlgebraIntegralAdapter is AdapterBase {
     }
 
     function pool(address nfpm, PoolKey calldata key) external payable onlyDelegateCall returns (address) {
+        return _pool(nfpm, key);
+    }
+
+    function _pool(address nfpm, PoolKey memory key) internal view returns (address) {
         return _pool(nfpm, key.token0, key.token1, key.deployer);
     }
 
@@ -66,6 +71,15 @@ contract AlgebraIntegralAdapter is AdapterBase {
         return deployer == address(0)
             ? factory.poolByPair(token0, token1)
             : factory.customPoolByPair(deployer, token0, token1);
+    }
+
+    function poolState(address nfpm, PoolKey calldata key)
+        external
+        payable
+        onlyDelegateCall
+        returns (uint160 sqrtPriceX96, int24 tick, int24 tickSpacing)
+    {
+        return PoolStateLib.read(_pool(nfpm, key), bytes4(keccak256("globalState()")));
     }
 
     function mint(

@@ -11,9 +11,12 @@ import {
     InputTokenParams,
     SwapParams,
     AdjustRangeParams,
-    MintParams
+    MintParams,
+    Position
 } from "../../src/router/RouterTypes.sol";
-import {StructHash} from "../../src/StructHash.sol";
+import {OrderV6} from "../../src/router/order/OrderV6.sol";
+import {OrderV6Builder} from "./order/OrderV6Builder.sol";
+import {MockOrderValidator} from "./mocks/MockOrderValidator.sol";
 import {CoreHarness, MockGauge, MockCustodyFarm} from "./mocks/CoreHarness.sol";
 import {MockSwapRouter} from "./mocks/MockSwapRouter.sol";
 import {
@@ -23,9 +26,9 @@ import {
     MockWETH,
     MockEnshrinedNative
 } from "./mocks/MockERC20.sol";
-import {MockERC721} from "./mocks/MockModule.sol";
+import {MockERC721, MockModule} from "./mocks/MockModule.sol";
 
-contract CoreBaseTest is Test {
+contract CoreBaseTest is Test, OrderV6Builder {
     event Swap(address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut);
     event TakeFees(
         address indexed nfpm, uint256 indexed tokenId, address indexed userAddress, IRouterErrors.TakeFeesEventData data
@@ -90,6 +93,7 @@ contract CoreBaseTest is Test {
             r.setModule(sels[i], address(harness));
         }
         r.setAutoSelector(uint8(AutoAction.AUTO_ADJUST), CoreHarness.adjustRange.selector);
+        r.setOrderValidator(address(new MockOrderValidator()));
         vm.stopPrank();
     }
 
@@ -877,8 +881,13 @@ contract CoreBaseTest is Test {
     function test_account_userAndAutomation() public {
         MockERC721 nfpm = new MockERC721();
         nfpm.mint(alice, 5);
-        vm.prank(admin);
-        router.setAdapter(address(nfpm), address(harness));
+        address adapterStub = address(new MockModule()); // reports an empty position view (of token 5)
+        vm.startPrank(admin);
+        router.setAdapter(address(nfpm), adapterStub);
+        router.setModule(MockModule.setView.selector, adapterStub);
+        vm.stopPrank();
+        Position memory empty;
+        router.execute(abi.encodeCall(MockModule.setView, (empty, 0, 0, 0, 5)));
 
         AdjustRangeParams memory p;
         p.nfpm = address(nfpm);
@@ -890,14 +899,7 @@ contract CoreBaseTest is Test {
         assertEq(abi.decode(ret, (address)), bob);
 
         // automation: the recorded account, only for the recorded target
-        StructHash.Order memory o;
-        o.chainId = int64(int256(block.chainid));
-        o.nfpmAddress = address(nfpm);
-        o.tokenId = 5;
-        o.orderType = "ORDER_TYPE_REBALANCE";
-        bytes memory order = abi.encode(o);
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(aliceKey, router.hashOrder(order));
-        bytes memory sig = abi.encodePacked(r, s, v);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, _rebalanceOrder(address(nfpm), 5, true));
 
         vm.prank(operator);
         ret =

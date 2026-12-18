@@ -15,6 +15,7 @@ import {ICoreModify} from "../interfaces/ICoreModify.sol";
 import {IAdapter} from "../interfaces/IAdapter.sol";
 import {IFarm} from "../interfaces/IFarm.sol";
 import {CoreBase} from "../base/CoreBase.sol";
+import {RouterStorage} from "../RouterStorage.sol";
 
 /// @notice Flows on an existing position: `decreaseAndSwap` withdraws part or all of it (or only its fees) and swaps
 /// the proceeds, `adjustRange` moves it to a new range, `compound` adds its trading fees back into it and `harvest`
@@ -123,6 +124,16 @@ contract CoreModify is ICoreModify, CoreBase {
         _putBack(t.nfpm, m.tokenId, t.account, farm != address(0));
         _putBack(t.nfpm, t.tokenId, t.account, false);
         _close(l, t.account);
+
+        // tell the router what was minted so it links the new position into this one's chain: a user's own rebalance
+        // keeps the recurring orders following the position, as an automated one does (under executeAutomation the
+        // router knows the replaced position itself)
+        RouterStorage.Layout storage rs = RouterStorage.layout();
+        rs.mintedTokenId = m.tokenId;
+        if (rs.automationAccount == address(0)) {
+            rs.mintedFromNfpm = t.nfpm;
+            rs.mintedFromTokenId = t.tokenId;
+        }
 
         emit AdjustRange(t.nfpm, t.tokenId, m.tokenId, m.liquidity, m.amount0, m.amount1);
         return (m.tokenId, m.liquidity);

@@ -11,7 +11,10 @@ import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
 import {RouterStorage} from "../../src/router/RouterStorage.sol";
 import {IRouterErrors} from "../../src/router/IRouterErrors.sol";
 import {FeeType, AutoAction} from "../../src/router/RouterTypes.sol";
-import {StructHash} from "../../src/StructHash.sol";
+import {Position, PoolKey, PositionView} from "../../src/router/RouterTypes.sol";
+import {OrderV6, OrderHashV6} from "../../src/router/order/OrderV6.sol";
+import {OrderV6Builder} from "./order/OrderV6Builder.sol";
+import {MockOrderValidator} from "./mocks/MockOrderValidator.sol";
 import {
     MockModule,
     MockFarm,
@@ -21,20 +24,29 @@ import {
     MockReentrantModule,
     MockERC20,
     MockERC721,
-    MockNativePayer
+    MockNativePayer,
+    MockRevertingFlow,
+    MockOwnerSignedAccount
 } from "./mocks/MockModule.sol";
 
-contract RouterTest is Test {
+contract RouterTest is Test, OrderV6Builder {
     uint64 constant GAS_CAP = 5534023222112865280;
     uint64 constant PROTOCOL_CAP = 5534023222112865280;
     uint64 constant PERFORMANCE_CAP = 5902958103587057000;
 
     event CancelOrder(address user, bytes32 hash, bytes signature);
     event AutoSelectorSet(uint8 indexed action, bytes4 selector);
+    event OrderValidatorSet(address validator);
+    event NoncesInvalidated(address indexed account, uint256 newMinNonce);
+    event OrderExecuted(address indexed account, bytes32 indexed digest, address nfpm, uint256 tokenId, uint8 action);
+    event PositionLinked(
+        address indexed account, address indexed nfpm, uint256 oldTokenId, uint256 newTokenId, uint256 root, uint32 seq
+    );
 
     V3UtilsRouter router;
     MockModule module;
     MockNfpm nfpm;
+    MockOrderValidator validator;
 
     address deployer = makeAddr("routerDeployer");
     address admin = makeAddr("routerAdmin");
@@ -57,6 +69,30 @@ contract RouterTest is Test {
         _mapAutoSelectors();
         module = new MockModule();
         nfpm = new MockNfpm();
+        validator = new MockOrderValidator();
+        vm.startPrank(admin);
+        router.setOrderValidator(address(validator));
+        router.setModule(MockModule.setView.selector, address(module));
+        router.setModule(MockModule.setMint.selector, address(module));
+        router.setModule(MockModule.setMintFrom.selector, address(module));
+        vm.stopPrank();
+        _setView(_view(), 79228162514264337593543950336, 7, 10);
+    }
+
+    function _view() internal pure returns (Position memory p) {
+        p.key = PoolKey(address(0xA1), address(0xB2), 500, 10, address(0));
+        p.tickLower = -100;
+        p.tickUpper = 100;
+        p.liquidity = 12345;
+    }
+
+    /// @dev Sets what the adapter stand-in reports; it runs delegatecalled, so it stores in the router's context.
+    function _setView(Position memory p, uint160 sqrtPriceX96, int24 tick, int24 tickSpacing) internal {
+        _setViewFor(TOKEN_ID, p, sqrtPriceX96, tick, tickSpacing);
+    }
+
+    function _setViewFor(uint256 id, Position memory p, uint160 sqrtPriceX96, int24 tick, int24 tickSpacing) internal {
+        router.execute(abi.encodeCall(MockModule.setView, (p, sqrtPriceX96, tick, tickSpacing, id)));
     }
 
     // ------------------------------------------------------------------ helpers
@@ -80,13 +116,15 @@ contract RouterTest is Test {
         return vm.load(address(router), bytes32(uint256(RouterStorage.SLOT) + offset));
     }
 
+    /// @dev A recurring rebalance order (reusable); tests that need another kind build it with the builders.
+    /// @dev Alice's order.
     function _order(address nfpm_, uint256 tokenId) internal view returns (bytes memory) {
-        StructHash.Order memory o;
-        o.chainId = int64(int256(block.chainid));
-        o.nfpmAddress = nfpm_;
-        o.tokenId = tokenId;
-        o.orderType = "ORDER_TYPE_REBALANCE";
-        o.signatureTime = int64(int256(block.timestamp));
+        return _orderOf(alice, nfpm_, tokenId);
+    }
+
+    function _orderOf(address account, address nfpm_, uint256 tokenId) internal view returns (bytes memory) {
+        OrderV6 memory o = _rebalanceOrder(nfpm_, tokenId, true);
+        o.account = account;
         return abi.encode(o);
     }
 
@@ -552,8 +590,7 @@ contract RouterTest is Test {
         bytes memory order = _order(address(nfpm), 1);
         bytes32 digest = router.hashOrder(order);
         assertEq(
-            digest,
-            keccak256(abi.encodePacked("\x19\x01", domain, StructHash._hash(abi.decode(order, (StructHash.Order)))))
+            digest, keccak256(abi.encodePacked("\x19\x01", domain, OrderHashV6.hash(abi.decode(order, (OrderV6)))))
         );
 
         // a signature by someone else cannot cancel alice's order
@@ -633,7 +670,7 @@ contract RouterTest is Test {
         _auto(bob, a, aOrder, aSig);
 
         // 4. order: chain, NFPM, signature
-        StructHash.Order memory o = abi.decode(aOrder, (StructHash.Order));
+        OrderV6 memory o = abi.decode(aOrder, (OrderV6));
         o.chainId = 999;
         bytes memory bad = abi.encode(o);
         bytes memory badSig = _sign(aliceKey, bad);
@@ -642,6 +679,14 @@ contract RouterTest is Test {
         vm.expectRevert(IRouterErrors.WrongChainId.selector); // chain is checked before the signature
         _auto(alice, a, bad, bobSig);
         o.chainId = int64(int256(block.chainid));
+        o.account = bob;
+        bad = abi.encode(o);
+        badSig = _sign(aliceKey, bad);
+        vm.expectRevert(IRouterErrors.WrongAccount.selector);
+        _auto(alice, a, bad, badSig);
+        vm.expectRevert(IRouterErrors.WrongAccount.selector); // account is checked before the signature
+        _auto(alice, a, bad, bobSig);
+        o.account = alice;
         o.nfpmAddress = makeAddr("routerOtherNfpm");
         bad = abi.encode(o);
         badSig = _sign(aliceKey, bad);
@@ -701,7 +746,8 @@ contract RouterTest is Test {
         router.setModule(ICoreModify.decreaseAndSwap.selector, address(module));
         router.setFarm(address(nfpm), address(new MockFarm(bob)));
         vm.stopPrank();
-        bytes memory ret = _auto(bob, AutoAction.AUTO_EXIT, aOrder, _sign(bobKey, aOrder));
+        bytes memory bOrder = _orderOf(bob, address(nfpm), TOKEN_ID);
+        bytes memory ret = _auto(bob, AutoAction.AUTO_EXIT, bOrder, _sign(bobKey, bOrder));
         (address account,,) = abi.decode(ret, (address, bytes32, bytes));
         assertEq(account, bob);
         ret = _auto(alice, AutoAction.AUTO_EXIT, aOrder, aSig);
@@ -710,6 +756,24 @@ contract RouterTest is Test {
         address carol = makeAddr("routerCarol");
         vm.expectRevert(IRouterErrors.NotPositionHolder.selector);
         _auto(carol, AutoAction.AUTO_EXIT, aOrder, aSig);
+    }
+
+    /// One signature can be valid for two accounts (here alice and a smart account that accepts her signatures). An
+    /// order alice signed and cancelled does not run again once the NFT moves to the smart account: it names alice.
+    function test_executeAutomation_orderBoundToAccount() public {
+        _readyAuto();
+        address smart = address(new MockOwnerSignedAccount(alice));
+        bytes32 digest = router.hashOrder(aOrder);
+        vm.prank(alice);
+        router.cancelOrder(digest, aSig);
+
+        nfpm.setOwner(TOKEN_ID, smart);
+        vm.expectRevert(IRouterErrors.WrongAccount.selector);
+        _auto(smart, AutoAction.AUTO_ADJUST, aOrder, aSig);
+
+        // an order signed for the smart account runs for it
+        bytes memory sOrder = _orderOf(smart, address(nfpm), TOKEN_ID);
+        _auto(smart, AutoAction.AUTO_ADJUST, sOrder, _sign(aliceKey, sOrder));
     }
 
     /// The wallet check comes first, so a farm whose holder check reverts never blocks the wallet holder.
@@ -824,6 +888,284 @@ contract RouterTest is Test {
         assertEq(data, abi.encodePacked(sel, aData));
     }
 
+    // ------------------------------------------------------------------ v6 order authorization
+
+    function _readyAuto() internal {
+        _setUpAutomation();
+        vm.startPrank(admin);
+        router.setAdapter(address(nfpm), address(module));
+        router.setModule(ICoreModify.adjustRange.selector, address(module));
+        router.setModule(ICoreModify.decreaseAndSwap.selector, address(module));
+        router.setModule(ICoreModify.compound.selector, address(module));
+        router.setModule(ICoreModify.harvest.selector, address(module));
+        vm.stopPrank();
+    }
+
+    /// @dev Signs `o` as alice and runs `action` as the operator.
+    function _run(OrderV6 memory o, AutoAction action) internal returns (bytes32 digest) {
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        digest = router.hashOrder(order);
+        _auto(alice, action, order, sig);
+    }
+
+    function test_auto_expiredOrder_reverts() public {
+        _readyAuto();
+        OrderV6 memory o = _rebalanceOrder(address(nfpm), TOKEN_ID, true);
+        o.expiration = uint64(block.timestamp + 100);
+        _run(o, AutoAction.AUTO_ADJUST); // exactly at expiration is still valid (warp below)
+        vm.warp(o.expiration);
+        _run(o, AutoAction.AUTO_ADJUST);
+        vm.warp(uint256(o.expiration) + 1);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(IRouterErrors.OrderExpired.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        // expiry is checked before the signature
+        bytes memory bobSig = _sign(bobKey, order);
+        vm.expectRevert(IRouterErrors.OrderExpired.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, bobSig);
+    }
+
+    function test_auto_expirationZero_neverExpires() public {
+        _readyAuto();
+        OrderV6 memory o = _rebalanceOrder(address(nfpm), TOKEN_ID, true);
+        assertEq(o.expiration, 0);
+        vm.warp(block.timestamp + 3650 days);
+        _run(o, AutoAction.AUTO_ADJUST);
+    }
+
+    function test_auto_nonceBelowMin_reverts() public {
+        _readyAuto();
+        vm.prank(alice);
+        router.invalidateNonces(5);
+        OrderV6 memory o = _rebalanceOrder(address(nfpm), TOKEN_ID, true);
+        o.nonce = 4;
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(IRouterErrors.InvalidNonce.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        // nonce is checked before the signature
+        bytes memory bobSig = _sign(bobKey, order);
+        vm.expectRevert(IRouterErrors.InvalidNonce.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, bobSig);
+        o.nonce = 5; // equal to the minimum is valid
+        _run(o, AutoAction.AUTO_ADJUST);
+        o.nonce = type(uint256).max;
+        _run(o, AutoAction.AUTO_ADJUST);
+    }
+
+    function test_invalidateNonces_mustIncrease() public {
+        assertEq(router.minNonce(alice), 0);
+        vm.startPrank(alice);
+        vm.expectRevert(IRouterErrors.InvalidNonce.selector);
+        router.invalidateNonces(0);
+        vm.expectEmit(address(router));
+        emit NoncesInvalidated(alice, 3);
+        router.invalidateNonces(3);
+        assertEq(router.minNonce(alice), 3);
+        vm.expectRevert(IRouterErrors.InvalidNonce.selector);
+        router.invalidateNonces(3);
+        vm.expectRevert(IRouterErrors.InvalidNonce.selector);
+        router.invalidateNonces(2);
+        router.invalidateNonces(type(uint256).max);
+        vm.stopPrank();
+        assertEq(router.minNonce(alice), type(uint256).max);
+    }
+
+    function test_invalidateNonces_onlyOwnAccount() public {
+        vm.prank(alice);
+        router.invalidateNonces(9);
+        assertEq(router.minNonce(alice), 9);
+        assertEq(router.minNonce(bob), 0);
+        vm.prank(bob);
+        router.invalidateNonces(1);
+        assertEq(router.minNonce(bob), 1);
+        assertEq(router.minNonce(alice), 9);
+    }
+
+    function test_auto_oneShot_secondRunReverts() public {
+        _readyAuto();
+        OrderV6[3] memory os = [
+            _rebalanceOrder(address(nfpm), TOKEN_ID, false),
+            _exitOrder(address(nfpm), TOKEN_ID, address(0), true),
+            _rangeOrder(address(nfpm), TOKEN_ID, true)
+        ];
+        AutoAction[3] memory actions = [AutoAction.AUTO_ADJUST, AutoAction.AUTO_EXIT, AutoAction.AUTO_EXIT];
+        for (uint256 i; i < 3; ++i) {
+            (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, os[i]);
+            bytes32 digest = router.hashOrder(order);
+            assertFalse(router.isOrderUsed(alice, digest));
+            _auto(alice, actions[i], order, sig);
+            assertTrue(router.isOrderUsed(alice, digest), "marked");
+            assertFalse(router.isOrderUsed(bob, digest), "scoped per account");
+            vm.expectRevert(IRouterErrors.OrderUsed.selector);
+            _auto(alice, actions[i], order, sig);
+        }
+        // a fresh order of the same kind (different nonce, so a different digest) runs
+        OrderV6 memory again = _exitOrder(address(nfpm), TOKEN_ID, address(0), true);
+        again.nonce = 1;
+        _run(again, AutoAction.AUTO_EXIT);
+    }
+
+    function test_auto_recurringAndCompound_reusable() public {
+        _readyAuto();
+        OrderV6[3] memory os = [
+            _rebalanceOrder(address(nfpm), TOKEN_ID, true),
+            _compoundOrder(address(nfpm), TOKEN_ID),
+            _harvestOrder(address(nfpm), TOKEN_ID, address(0), true)
+        ];
+        AutoAction[3] memory actions = [AutoAction.AUTO_ADJUST, AutoAction.AUTO_COMPOUND, AutoAction.AUTO_HARVEST];
+        for (uint256 i; i < 3; ++i) {
+            bytes32 digest = _run(os[i], actions[i]);
+            _run(os[i], actions[i]);
+            _run(os[i], actions[i]);
+            assertFalse(router.isOrderUsed(alice, digest));
+        }
+    }
+
+    /// A one-shot order whose flow reverts stays unused and can be retried.
+    function test_oneShot_revertedRunNotMarked() public {
+        _readyAuto();
+        OrderV6 memory o = _exitOrder(address(nfpm), TOKEN_ID, address(0), true);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        bytes32 digest = router.hashOrder(order);
+
+        address failing = address(new MockRevertingFlow());
+        vm.prank(admin);
+        router.setModule(ICoreModify.decreaseAndSwap.selector, failing);
+        vm.expectRevert(MockRevertingFlow.FlowFailed.selector);
+        _auto(alice, AutoAction.AUTO_EXIT, order, sig);
+        assertFalse(router.isOrderUsed(alice, digest));
+
+        vm.prank(admin);
+        router.setModule(ICoreModify.decreaseAndSwap.selector, address(module));
+        _auto(alice, AutoAction.AUTO_EXIT, order, sig);
+        assertTrue(router.isOrderUsed(alice, digest));
+    }
+
+    function test_auto_noValidator_reverts() public {
+        _readyAuto();
+        vm.prank(admin);
+        router.setOrderValidator(address(0));
+        assertEq(router.orderValidator(), address(0));
+        vm.expectRevert(IRouterErrors.NoOrderValidator.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        vm.prank(admin);
+        router.setOrderValidator(address(validator));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
+    function test_auto_validatorRevertBubbles() public {
+        _readyAuto();
+        validator.setReject(true, 9);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Rejected.selector, 9));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        // a rejected one-shot run is not marked
+        OrderV6 memory o = _exitOrder(address(nfpm), TOKEN_ID, address(0), true);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Rejected.selector, 9));
+        _auto(alice, AutoAction.AUTO_EXIT, order, sig);
+        assertFalse(router.isOrderUsed(alice, router.hashOrder(order)));
+    }
+
+    /// The validator gets the action, the flow's params, the order and the position as the adapter reports it.
+    function test_auto_validatorGetsPositionView() public {
+        _readyAuto();
+        Position memory p = _view();
+        p.tickLower = -887270;
+        p.tickUpper = 887270;
+        p.liquidity = 777;
+        p.key.fee = 3000;
+        p.key.tickSpacing = 60;
+        _setView(p, 4295128740, -42, 60);
+        PositionView memory pv = PositionView(address(nfpm), TOKEN_ID, p, 4295128740, -42, 60, address(0), weth, 0);
+
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+
+        // the expectation has teeth: any difference makes the mock refuse
+        pv.tick = -41;
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "view"));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        pv.weth = address(0xBAD);
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "view"));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        pv.weth = weth;
+        pv.tick = -42;
+        validator.expect(uint8(AutoAction.AUTO_EXIT), aData, aOrder, pv);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "action"));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+
+        // and the adapter stubs answer only for the position and pool the view was set for
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        _setViewFor(TOKEN_ID + 1, p, 4295128740, -42, 60);
+        vm.expectRevert(MockModule.WrongView.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
+    /// `reward` is the farm's reward token for a staked position, and stays zero for a wallet holder even when the
+    /// NFPM has a farm.
+    function test_auto_validatorGetsReward_onlyWhenStaked() public {
+        _readyAuto();
+        MockFarm farm = new MockFarm(bob);
+        vm.prank(admin);
+        router.setFarm(address(nfpm), address(farm));
+        Position memory p = _view();
+        _setView(p, 4295128740, -42, 60);
+        PositionView memory pv = PositionView(address(nfpm), TOKEN_ID, p, 4295128740, -42, 60, address(0), weth, 0);
+
+        // wallet holder: no reward even though a farm is registered
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, aOrder, pv);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+
+        // staker: the farm's reward token
+        bytes memory bOrder = _orderOf(bob, address(nfpm), TOKEN_ID);
+        bytes memory bobSig = _sign(bobKey, bOrder);
+        pv.reward = farm.rewardToken();
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, bOrder, pv);
+        _auto(bob, AutoAction.AUTO_ADJUST, bOrder, bobSig);
+        // teeth: a view with no reward no longer matches what the router passes for a staker
+        // (a fresh order, since the first one is spent)
+        pv.reward = address(0);
+        validator.expect(uint8(AutoAction.AUTO_ADJUST), aData, bOrder, pv);
+        vm.expectRevert(abi.encodeWithSelector(MockOrderValidator.Mismatch.selector, "view"));
+        _auto(bob, AutoAction.AUTO_ADJUST, bOrder, bobSig);
+    }
+
+    function test_setOrderValidator_lockedAndCodeChecks() public {
+        address v2 = address(new MockOrderValidator());
+        bytes32 adminRole = router.ADMIN_ROLE();
+        vm.prank(alice);
+        vm.expectRevert(_missingRole(alice, adminRole));
+        router.setOrderValidator(v2);
+
+        vm.startPrank(admin);
+        vm.expectRevert(IRouterErrors.InvalidTarget.selector);
+        router.setOrderValidator(makeAddr("routerNoCode"));
+        vm.expectEmit(address(router));
+        emit OrderValidatorSet(v2);
+        router.setOrderValidator(v2);
+        assertEq(router.orderValidator(), v2);
+        router.setOrderValidator(address(0));
+        assertEq(router.orderValidator(), address(0));
+        router.setOrderValidator(address(validator));
+        router.lock();
+        vm.expectRevert(IRouterErrors.Locked.selector);
+        router.setOrderValidator(v2);
+        vm.expectRevert(IRouterErrors.Locked.selector);
+        router.setOrderValidator(address(0));
+        vm.stopPrank();
+        assertEq(router.orderValidator(), address(validator));
+    }
+
+    function test_auto_emitsOrderExecuted() public {
+        _readyAuto();
+        bytes32 digest = router.hashOrder(aOrder);
+        vm.expectEmit(address(router));
+        emit OrderExecuted(alice, digest, address(nfpm), TOKEN_ID, uint8(AutoAction.AUTO_ADJUST));
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
     function test_reentrancy_blocked() public {
         _setUpAutomation();
         MockReentrantModule re = new MockReentrantModule();
@@ -863,5 +1205,423 @@ contract RouterTest is Test {
         router.executeAutomation(
             alice, address(nfpm), TOKEN_ID, uint8(AutoAction.AUTO_ADJUST), abi.encode(autoCall), aOrder, aSig
         );
+    }
+
+    /// @dev R7: a rescue call made from inside a flow (a withdrawer with code, reached mid-flow) meets the guard, so
+    /// it cannot sweep the flow's in-flight balances.
+    function test_rescue_reentrancy_blocked() public {
+        MockReentrantModule re = new MockReentrantModule();
+        MockERC20 token = new MockERC20();
+        MockERC721 nft = new MockERC721();
+        token.mint(address(router), 100);
+        nft.mint(address(router), 3);
+        vm.deal(address(router), 1 ether);
+        bytes32 withdrawerRole = router.WITHDRAWER_ROLE();
+        vm.startPrank(admin);
+        router.setModule(MockReentrantModule.reenter.selector, address(re));
+        // the router holds WITHDRAWER_ROLE so the inner call passes onlyRole and meets the guard
+        router.grantRole(withdrawerRole, address(router));
+        vm.stopPrank();
+        address to = makeAddr("rescueReentryTo");
+
+        vm.expectRevert("ReentrancyGuard: reentrant call");
+        router.execute(
+            abi.encodeCall(
+                MockReentrantModule.reenter, (abi.encodeCall(V3UtilsRouter.withdrawERC20, (IERC20(address(token)), to)))
+            )
+        );
+        vm.expectRevert("ReentrancyGuard: reentrant call");
+        router.execute(
+            abi.encodeCall(
+                MockReentrantModule.reenter,
+                (abi.encodeCall(V3UtilsRouter.withdrawERC721, (IERC721(address(nft)), 3, to)))
+            )
+        );
+        vm.expectRevert("ReentrancyGuard: reentrant call");
+        router.execute(
+            abi.encodeCall(MockReentrantModule.reenter, (abi.encodeCall(V3UtilsRouter.withdrawNative, (to))))
+        );
+        assertEq(token.balanceOf(to), 0);
+        assertEq(to.balance, 0);
+    }
+
+    // ------------------------------------------------------------------ lineage and supersede
+
+    uint256 constant R = 10;
+
+    /// @dev Runs `action` as the operator on `id` for `account` under `o` (signed by `key`); the flow reports `mint`.
+    /// @dev Set before `_runOn` to make its `executeAutomation` call expect this revert.
+    bytes4 internal nextRevert;
+
+    function _runOn(address account, uint256 key, uint256 id, OrderV6 memory o, AutoAction action, uint256 mint)
+        internal
+    {
+        _setViewFor(id, _view(), 79228162514264337593543950336, 7, 10);
+        router.execute(abi.encodeCall(MockModule.setMint, (mint)));
+        (bytes memory order, bytes memory sig) = _signV6(router, key, o);
+        vm.prank(operator);
+        if (nextRevert != 0) {
+            vm.expectRevert(nextRevert);
+            nextRevert = 0;
+        }
+        router.executeAutomation(account, address(nfpm), id, uint8(action), aData, order, sig);
+    }
+
+    function _rebal(uint256 id) internal view returns (OrderV6 memory) {
+        return _rebalanceOrder(address(nfpm), id, true);
+    }
+
+    function _lin(address account, uint256 id) internal view returns (uint256 root, uint32 seq) {
+        return router.lineage(account, address(nfpm), id);
+    }
+
+    function test_lineage_threeGenerations() public {
+        _readyAuto();
+        for (uint256 i = R; i <= R + 3; ++i) {
+            nfpm.setOwner(i, alice);
+        }
+        OrderV6 memory o = _rebal(R);
+        for (uint256 i; i < 3; ++i) {
+            _runOn(alice, aliceKey, R + i, o, AutoAction.AUTO_ADJUST, R + i + 1);
+            (uint256 root, uint32 seq) = _lin(alice, R + i + 1);
+            assertEq(root, R);
+            assertEq(seq, i + 1);
+        }
+        _runOn(alice, aliceKey, R + 3, o, AutoAction.AUTO_ADJUST, 0); // runs on the last generation too
+        (uint256 r0, uint32 s0) = _lin(alice, R);
+        assertEq(r0, R);
+        assertEq(s0, 0);
+    }
+
+    function test_lineage_orderOnChildNotValidForParent() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        nfpm.setOwner(R + 1, alice);
+        _runOn(alice, aliceKey, R, _rebal(R), AutoAction.AUTO_ADJUST, R + 1);
+        nextRevert = IRouterErrors.NotInLineage.selector;
+        _runOn(alice, aliceKey, R, _rebal(R + 1), AutoAction.AUTO_ADJUST, 0);
+    }
+
+    function test_lineage_siblingRootRefused() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        nfpm.setOwner(R + 100, alice);
+        nextRevert = IRouterErrors.NotInLineage.selector;
+        _runOn(alice, aliceKey, R, _rebal(R + 100), AutoAction.AUTO_ADJUST, 0);
+        // a child of one root is not in the other's lineage either
+        nfpm.setOwner(R + 1, alice);
+        _runOn(alice, aliceKey, R, _rebal(R), AutoAction.AUTO_ADJUST, R + 1);
+        nextRevert = IRouterErrors.NotInLineage.selector;
+        _runOn(alice, aliceKey, R + 1, _rebal(R + 100), AutoAction.AUTO_ADJUST, 0);
+    }
+
+    function test_lineage_transferBreaksAndRevives() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        nfpm.setOwner(R + 1, alice);
+        _runOn(alice, aliceKey, R, _rebal(R), AutoAction.AUTO_ADJUST, R + 1);
+
+        nfpm.setOwner(R + 1, bob); // A -> B
+        // B holds it, but its lineage is A's: B's order on the root does not reach it
+        nextRevert = IRouterErrors.NotInLineage.selector;
+        _runOn(bob, bobKey, R + 1, _rebal(R), AutoAction.AUTO_ADJUST, 0);
+        // A's order is refused by the holder check
+        nextRevert = IRouterErrors.NotPositionHolder.selector;
+        _runOn(alice, aliceKey, R + 1, _rebal(R), AutoAction.AUTO_ADJUST, 0);
+        // B's own order on the position runs (B's lineage for it is itself)
+        _runOn(bob, bobKey, R + 1, _rebal(R + 1), AutoAction.AUTO_ADJUST, 0);
+
+        nfpm.setOwner(R + 1, alice); // back to A: the chain revives
+        _runOn(alice, aliceKey, R + 1, _rebal(R), AutoAction.AUTO_ADJUST, 0);
+    }
+
+    function test_supersede_newerOnChildKillsRootOrder() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        nfpm.setOwner(R + 1, alice);
+        OrderV6 memory old = _rebal(R);
+        _runOn(alice, aliceKey, R, old, AutoAction.AUTO_ADJUST, R + 1);
+        _runOn(alice, aliceKey, R + 1, old, AutoAction.AUTO_ADJUST, 0); // still fine: nothing newer yet
+        vm.warp(block.timestamp + 1);
+        _runOn(alice, aliceKey, R + 1, _rebal(R + 1), AutoAction.AUTO_ADJUST, 0);
+        nextRevert = IRouterErrors.OrderSuperseded.selector;
+        _runOn(alice, aliceKey, R + 1, old, AutoAction.AUTO_ADJUST, 0);
+    }
+
+    function test_supersede_isPerOrderType() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        nfpm.setOwner(R + 1, alice);
+        OrderV6 memory comp = _compoundOrder(address(nfpm), R);
+        _runOn(alice, aliceKey, R, _rebal(R), AutoAction.AUTO_ADJUST, R + 1);
+        vm.warp(block.timestamp + 1);
+        _runOn(alice, aliceKey, R + 1, _rebal(R + 1), AutoAction.AUTO_ADJUST, 0);
+        // the re-signed rebalance does not stop the root compound order
+        _runOn(alice, aliceKey, R + 1, comp, AutoAction.AUTO_COMPOUND, 0);
+    }
+
+    function test_supersede_laterSignatureSamePosition() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        OrderV6 memory first = _rebal(R);
+        vm.warp(block.timestamp + 10);
+        OrderV6 memory second = _rebal(R);
+        _runOn(alice, aliceKey, R, second, AutoAction.AUTO_ADJUST, 0);
+        nextRevert = IRouterErrors.OrderSuperseded.selector;
+        _runOn(alice, aliceKey, R, first, AutoAction.AUTO_ADJUST, 0);
+        _runOn(alice, aliceKey, R, second, AutoAction.AUTO_ADJUST, 0); // the newest keeps running
+    }
+
+    function test_lineage_writtenForOneOffRebalance() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        nfpm.setOwner(R + 1, alice);
+        _runOn(alice, aliceKey, R, _rebalanceOrder(address(nfpm), R, false), AutoAction.AUTO_ADJUST, R + 1);
+        (uint256 root, uint32 seq) = _lin(alice, R + 1);
+        assertEq(root, R);
+        assertEq(seq, 1);
+    }
+
+    function test_lineage_onlyAdjustWrites() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        // a compound that (oddly) reports a mint writes no link
+        _runOn(alice, aliceKey, R, _compoundOrder(address(nfpm), R), AutoAction.AUTO_COMPOUND, R + 1);
+        (uint256 root, uint32 seq) = _lin(alice, R + 1);
+        assertEq(root, R + 1);
+        assertEq(seq, 0);
+        assertEq(_slot(12), bytes32(0), "mint record cleared");
+    }
+
+    function test_positionLinked_emitted() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        nfpm.setOwner(R + 1, alice);
+        nfpm.setOwner(R + 2, alice);
+        _runOn(alice, aliceKey, R, _rebal(R), AutoAction.AUTO_ADJUST, R + 1);
+        _setViewFor(R + 1, _view(), 79228162514264337593543950336, 7, 10);
+        router.execute(abi.encodeCall(MockModule.setMint, (R + 2)));
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, _rebal(R));
+        vm.expectEmit(address(router));
+        emit PositionLinked(alice, address(nfpm), R + 1, R + 2, R, 2);
+        vm.prank(operator);
+        router.executeAutomation(alice, address(nfpm), R + 1, uint8(AutoAction.AUTO_ADJUST), aData, order, sig);
+    }
+
+    function test_lineage_tokenIdTooLarge() public {
+        _readyAuto();
+        uint256 big = uint256(type(uint224).max) + 1;
+        nfpm.setOwner(big, alice);
+        nfpm.setOwner(R, alice);
+        nextRevert = IRouterErrors.TokenIdTooLarge.selector;
+        _runOn(alice, aliceKey, big, _rebal(big), AutoAction.AUTO_ADJUST, R);
+        // the largest root is fine
+        uint256 max = type(uint224).max;
+        nfpm.setOwner(max, alice);
+        _runOn(alice, aliceKey, max, _rebal(max), AutoAction.AUTO_ADJUST, R);
+        (uint256 root, uint32 seq) = _lin(alice, R);
+        assertEq(root, max);
+        assertEq(seq, 1);
+    }
+
+    /// @dev `account` rebalances `from` into `mint` itself, through `execute`: the stand-in reports the mint and the
+    /// replaced position as `adjustRange` does.
+    function _userAdjust(address account, uint256 from, uint256 mint) internal {
+        _prepUserAdjust(from, mint);
+        vm.prank(account);
+        router.execute(abi.encodePacked(ICoreModify.adjustRange.selector));
+        router.execute(abi.encodeCall(MockModule.setMint, (0)));
+    }
+
+    function _prepUserAdjust(uint256 from, uint256 mint) internal {
+        _setViewFor(from, _view(), 79228162514264337593543950336, 7, 10);
+        router.execute(abi.encodeCall(MockModule.setMint, (mint)));
+        router.execute(abi.encodeCall(MockModule.setMintFrom, (address(nfpm), from)));
+    }
+
+    function _assertMintRecordCleared() internal view {
+        assertEq(_slot(12), bytes32(0), "mintedTokenId cleared");
+        assertEq(_slot(20), bytes32(0), "mintedFromNfpm cleared");
+        assertEq(_slot(21), bytes32(0), "mintedFromTokenId cleared");
+    }
+
+    /// A user's own rebalance of a root joins its chain, as an automated one does.
+    function test_userAdjustRange_linksRoot() public {
+        _readyAuto();
+        _prepUserAdjust(R, R + 1);
+        vm.expectEmit(address(router));
+        emit PositionLinked(alice, address(nfpm), R, R + 1, R, 1);
+        vm.prank(alice);
+        router.execute(abi.encodePacked(ICoreModify.adjustRange.selector));
+        (uint256 root, uint32 seq) = _lin(alice, R + 1);
+        assertEq(root, R);
+        assertEq(seq, 1);
+        _assertMintRecordCleared();
+    }
+
+    /// The chain survives a manual rebalance in the middle: the order signed on the root keeps running on what the
+    /// user minted, and on what automation mints from it.
+    function test_userAdjustRange_keepsRecurringChain() public {
+        _readyAuto();
+        for (uint256 i = R; i <= R + 3; ++i) {
+            nfpm.setOwner(i, alice);
+        }
+        OrderV6 memory o = _rebal(R);
+        _runOn(alice, aliceKey, R, o, AutoAction.AUTO_ADJUST, R + 1);
+        _userAdjust(alice, R + 1, R + 2);
+        (uint256 root, uint32 seq) = _lin(alice, R + 2);
+        assertEq(root, R);
+        assertEq(seq, 2);
+        _runOn(alice, aliceKey, R + 2, o, AutoAction.AUTO_ADJUST, R + 3);
+        (root, seq) = _lin(alice, R + 3);
+        assertEq(root, R);
+        assertEq(seq, 3);
+        // an order re-signed on the manual mint supersedes the root's, as on any descendant
+        vm.warp(block.timestamp + 1);
+        _runOn(alice, aliceKey, R + 3, _rebal(R + 2), AutoAction.AUTO_ADJUST, 0);
+        nextRevert = IRouterErrors.OrderSuperseded.selector;
+        _runOn(alice, aliceKey, R + 3, o, AutoAction.AUTO_ADJUST, 0);
+    }
+
+    /// Links are per account: what bob mints from a tokenId joins bob's chain, never alice's.
+    function test_userAdjustRange_linksOnlyCallersChain() public {
+        _readyAuto();
+        nfpm.setOwner(R + 1, alice);
+        _userAdjust(bob, R, R + 1);
+        (uint256 root, uint32 seq) = _lin(bob, R + 1);
+        assertEq(root, R, "linked in the caller's chain");
+        assertEq(seq, 1);
+        (root, seq) = _lin(alice, R + 1);
+        assertEq(root, R + 1);
+        assertEq(seq, 0);
+        nextRevert = IRouterErrors.NotInLineage.selector;
+        _runOn(alice, aliceKey, R + 1, _rebal(R), AutoAction.AUTO_ADJUST, 0);
+    }
+
+    /// Bookkeeping never blocks a user's own action: a root too large to link is skipped (the reference still records).
+    function test_userAdjustRange_rootTooLarge_skipsLink() public {
+        _readyAuto();
+        uint256 big = uint256(type(uint224).max) + 1;
+        vm.recordLogs();
+        _userAdjust(alice, big, R);
+        (uint256 root, uint32 seq) = _lin(alice, R);
+        assertEq(root, R);
+        assertEq(seq, 0);
+        assertEq(_recordedCount(), 1, "reference recorded");
+        _assertMintRecordCleared();
+    }
+
+    /// A user flow that mints nothing links and records nothing.
+    function test_execute_noMint_writesNothing() public {
+        _readyAuto();
+        vm.recordLogs();
+        router.execute(abi.encodePacked(ICoreModify.adjustRange.selector)); // the stand-in reports no mint
+        assertEq(_recordedCount(), 0, "no ReferencePriceRecorded");
+        _assertMintRecordCleared();
+    }
+
+    /// @dev The recorded reference price of `(nfpm, id)`: RouterStorage slot offset 17 is `refSqrtPriceX96`.
+    function _refRecord(uint256 id) internal view returns (uint256) {
+        bytes32 key = keccak256(abi.encode(address(nfpm), id));
+        return uint256(vm.load(address(router), keccak256(abi.encode(key, uint256(RouterStorage.SLOT) + 13))));
+    }
+
+    function _recordedCount() internal returns (uint256 n) {
+        bytes32 topic = keccak256("ReferencePriceRecorded(address,uint256,uint160)");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(router) && logs[i].topics[0] == topic) ++n;
+        }
+    }
+
+    /// A user's own rebalance records its mint's reference, so the chain's recurring order has one to trigger from.
+    function test_userAdjustRange_recordsReference() public {
+        _readyAuto();
+        vm.recordLogs();
+        _userAdjust(alice, R, R + 1);
+        assertEq(_recordedCount(), 1, "one ReferencePriceRecorded");
+        assertEq(_refRecord(R + 1), 79228162514264337593543950336, "record written");
+    }
+
+    /// @dev The same mint under an automated recurring rebalance records too.
+    function test_recurringAutoAdjust_recordsReference() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        vm.recordLogs();
+        _runOn(alice, aliceKey, R, _rebal(R), AutoAction.AUTO_ADJUST, R + 1);
+        assertEq(_recordedCount(), 1, "one ReferencePriceRecorded");
+        assertEq(_refRecord(R + 1), 79228162514264337593543950336, "record written");
+    }
+
+    // ------------------------------------------------------------------ recurring spacing
+
+    function _recurring(uint64 timeBuffer) internal view returns (OrderV6 memory o) {
+        o = _rebalanceOrder(address(nfpm), TOKEN_ID, true);
+        o.config.rebalanceConfig.rebalanceCondition.timeBuffer = timeBuffer;
+    }
+
+    function test_auto_spacing_tooSoonReverts() public {
+        _readyAuto();
+        OrderV6 memory o = _recurring(600);
+        uint256 t0 = block.timestamp;
+        _run(o, AutoAction.AUTO_ADJUST);
+        assertEq(router.lastRunAt(alice, address(nfpm), TOKEN_ID), t0);
+        vm.warp(t0 + 599);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(IRouterErrors.TooSoon.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        vm.warp(t0 + 600);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        assertEq(router.lastRunAt(alice, address(nfpm), TOKEN_ID), t0 + 600);
+    }
+
+    function test_auto_spacing_clampedAt12h() public {
+        _readyAuto();
+        OrderV6 memory o = _recurring(100 days);
+        uint256 t0 = block.timestamp;
+        _run(o, AutoAction.AUTO_ADJUST);
+        vm.warp(t0 + 12 hours - 1);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, o);
+        vm.expectRevert(IRouterErrors.TooSoon.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+        vm.warp(t0 + 12 hours);
+        _auto(alice, AutoAction.AUTO_ADJUST, order, sig);
+    }
+
+    function test_auto_spacing_zeroBuffer_unspaced() public {
+        _readyAuto();
+        OrderV6 memory o = _recurring(0);
+        _run(o, AutoAction.AUTO_ADJUST);
+        _run(o, AutoAction.AUTO_ADJUST);
+        assertEq(router.lastRunAt(alice, address(nfpm), TOKEN_ID), block.timestamp);
+    }
+
+    function test_auto_spacing_sharedByMintedChild() public {
+        _readyAuto();
+        nfpm.setOwner(R, alice);
+        nfpm.setOwner(R + 1, alice);
+        OrderV6 memory o = _recurring(600);
+        o.tokenId = R;
+        _runOn(alice, aliceKey, R, o, AutoAction.AUTO_ADJUST, R + 1);
+        nextRevert = IRouterErrors.TooSoon.selector;
+        _runOn(alice, aliceKey, R + 1, o, AutoAction.AUTO_ADJUST, 0);
+        vm.warp(block.timestamp + 600);
+        _runOn(alice, aliceKey, R + 1, o, AutoAction.AUTO_ADJUST, 0);
+        assertEq(router.lastRunAt(alice, address(nfpm), R), block.timestamp);
+    }
+
+    function test_auto_spacing_onlyRecurringRebalance() public {
+        _readyAuto();
+        OrderV6 memory c = _compoundOrder(address(nfpm), TOKEN_ID);
+        _run(c, AutoAction.AUTO_COMPOUND);
+        _run(c, AutoAction.AUTO_COMPOUND);
+        OrderV6 memory h = _harvestOrder(address(nfpm), TOKEN_ID, address(0), true);
+        _run(h, AutoAction.AUTO_HARVEST);
+        _run(h, AutoAction.AUTO_HARVEST);
+        // a one-shot rebalance's timeBuffer is its trigger delay, not a spacing
+        OrderV6 memory one = _rebalanceOrder(address(nfpm), TOKEN_ID, false);
+        one.config.rebalanceConfig.rebalanceCondition.timeBuffer = 600;
+        _run(one, AutoAction.AUTO_ADJUST);
+        assertEq(router.lastRunAt(alice, address(nfpm), TOKEN_ID), 0, "only recurring rebalances record");
     }
 }
