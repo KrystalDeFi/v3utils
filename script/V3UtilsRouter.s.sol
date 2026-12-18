@@ -11,7 +11,7 @@ import {ICoreModify} from "../src/router/interfaces/ICoreModify.sol";
 import {UniV3Adapter} from "../src/router/adapters/UniV3Adapter.sol";
 import {AlgebraV1Adapter} from "../src/router/adapters/AlgebraV1Adapter.sol";
 import {AerodromeAdapter} from "../src/router/adapters/AerodromeAdapter.sol";
-import {RamsesV3Adapter} from "../src/router/adapters/RamsesV3Adapter.sol";
+import {RamsesV3Adapter, IRamsesVoter} from "../src/router/adapters/RamsesV3Adapter.sol";
 import {AlgebraIntegralAdapter} from "../src/router/adapters/AlgebraIntegralAdapter.sol";
 import {AeroGaugeFarm} from "../src/router/farms/AeroGaugeFarm.sol";
 import {OrderValidator} from "../src/router/validator/OrderValidator.sol";
@@ -118,7 +118,7 @@ contract V3UtilsRouterScript is Script {
         _create(type(CoreModify).creationCode);
         _create(_validatorCode());
         for (uint256 i = 0; i < c.nfpms.length; i++) {
-            _create(_adapterCode(c.nfpms[i].kind));
+            _create(_adapterCode(c, c.nfpms[i].kind));
         }
         if (d.farm != address(0)) _create(_farmCode(c));
 
@@ -145,7 +145,7 @@ contract V3UtilsRouterScript is Script {
         d.orderValidator = _addressOf(_validatorCode());
         d.adapters = new address[](c.nfpms.length);
         for (uint256 i = 0; i < c.nfpms.length; i++) {
-            d.adapters[i] = _addressOf(_adapterCode(c.nfpms[i].kind));
+            d.adapters[i] = _addressOf(_adapterCode(c, c.nfpms[i].kind));
         }
         if (c.aeroGaugeFactory != address(0)) d.farm = _addressOf(_farmCode(c));
     }
@@ -222,6 +222,13 @@ contract V3UtilsRouterScript is Script {
         for (uint256 i = 0; i < c.nfpms.length; i++) {
             require(c.nfpms[i].nfpm.code.length > 0, "an NFPM has no code");
             aero = aero || c.nfpms[i].kind == Config.Kind.Aerodrome;
+        }
+        if (c.ramsesVoter != address(0)) {
+            require(c.ramsesVoter.code.length > 0, "Ramses voter has no code");
+            require(
+                IRamsesVoter(c.ramsesVoter).ram() != address(0) && IRamsesVoter(c.ramsesVoter).xRam() != address(0),
+                "Ramses voter has no ram/xRam"
+            );
         }
         if (c.aeroGaugeFactory != address(0)) {
             require(aero, "a gauge factory but no Aerodrome NFPM");
@@ -332,11 +339,13 @@ contract V3UtilsRouterScript is Script {
         return abi.encode(c.aeroGaugeFactory, c.aeroRewardToken, c.aeroCompound);
     }
 
-    function _adapterCode(Config.Kind kind) internal pure returns (bytes memory) {
+    function _adapterCode(Config.Chain memory c, Config.Kind kind) internal pure returns (bytes memory) {
         if (kind == Config.Kind.Uni) return type(UniV3Adapter).creationCode;
         if (kind == Config.Kind.AlgebraV1) return type(AlgebraV1Adapter).creationCode;
         if (kind == Config.Kind.Aerodrome) return type(AerodromeAdapter).creationCode;
-        if (kind == Config.Kind.Ramses) return type(RamsesV3Adapter).creationCode;
+        if (kind == Config.Kind.Ramses) {
+            return abi.encodePacked(type(RamsesV3Adapter).creationCode, abi.encode(c.ramsesVoter));
+        }
         return type(AlgebraIntegralAdapter).creationCode;
     }
 
@@ -485,7 +494,8 @@ contract V3UtilsRouterScript is Script {
         for (uint256 i = 0; i < c.nfpms.length; i++) {
             if (_seenKind(c, i)) continue;
             string memory name = _adapterName(c.nfpms[i].kind);
-            _printVerify(d.adapters[i], string.concat("src/router/adapters/", name, ".sol:", name), "", flags);
+            bytes memory args = c.nfpms[i].kind == Config.Kind.Ramses ? abi.encode(c.ramsesVoter) : bytes("");
+            _printVerify(d.adapters[i], string.concat("src/router/adapters/", name, ".sol:", name), args, flags);
         }
         if (d.farm != address(0)) {
             _printVerify(d.farm, "src/router/farms/AeroGaugeFarm.sol:AeroGaugeFarm", _farmArgs(c), flags);

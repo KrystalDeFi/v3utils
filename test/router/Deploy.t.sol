@@ -34,6 +34,7 @@ contract ScriptHarness is V3UtilsRouterScript {
         override_.aeroGaugeFactory = c.aeroGaugeFactory;
         override_.aeroRewardToken = c.aeroRewardToken;
         override_.aeroCompound = c.aeroCompound;
+        override_.ramsesVoter = c.ramsesVoter;
         override_.verifier = c.verifier;
     }
 
@@ -281,6 +282,10 @@ contract DeployTest is RouterTestBase {
         c = _baseConfig();
         c.weth = makeAddr("dpNoWeth");
         _expectRefused(c, "weth has no code");
+
+        c = _baseConfig();
+        c.ramsesVoter = makeAddr("dpNoVoter");
+        _expectRefused(c, "Ramses voter has no code");
     }
 
     function test_preflight_refusesTheWrongChain_andUnknownOnes() public {

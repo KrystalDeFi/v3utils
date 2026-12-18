@@ -30,6 +30,10 @@ import {UniV3FlowBase} from "./UniV3FlowBase.sol";
 /// @notice Every flow on a position staked in a new Aero gauge (Base fork, gauge A WETH/USDC). The router never
 /// becomes the recorded staker: the user stays the depositor, and the router acts with the gauge approvals the user
 /// grants (`setApprovalForAll` to unstake, `approveForClaim` to claim).
+interface IDepositBlock {
+    function depositBlock(uint256 tokenId) external view returns (uint256);
+}
+
 contract StakedTest is AeroFarmBase {
     event CompoundFees(
         address indexed nfpm, uint256 indexed tokenId, uint128 liquidity, uint256 amount0, uint256 amount1
@@ -178,14 +182,17 @@ contract StakedTest is AeroFarmBase {
         _assertRouterClean(_flowTokens());
     }
 
-    /// @dev Controller decision 4: a partial withdraw would restake into a killed gauge, so it reverts clearly.
-    function test_decrease_partial_staked_deadGauge_reverts() public {
+    /// @dev A killed gauge takes no restake: what remains of a partial withdraw goes to the wallet instead of
+    /// blocking the flow.
+    function test_decrease_partial_staked_deadGauge_restOfPositionToWallet() public {
         uint256 tokenId = _stakedA();
         uint128 l0 = _liq(tokenId);
         _killGauge(GAUGE_A);
-        vm.expectRevert(IRouterErrors.GaugeNotLive.selector);
         this.decreaseAs(staker, tokenId, l0 / 3);
-        _assertStaked(GAUGE_A, staker, tokenId);
+        assertEq(_liq(tokenId), l0 - l0 / 3, "rest of the liquidity");
+        assertEq(IERC721(NFPM).ownerOf(tokenId), staker, "NFT in the wallet");
+        assertFalse(ITestGauge(GAUGE_A).stakedContains(staker, tokenId), "unstaked");
+        _assertRouterClean(_flowTokens());
     }
 
     // ------------------------------------------------------------------ killed gauge: no GaugeNotLive
@@ -250,13 +257,16 @@ contract StakedTest is AeroFarmBase {
         _assertRouterClean(_flowTokens());
     }
 
-    function test_adjustRange_staked_deadGauge_reverts() public {
+    function test_adjustRange_staked_deadGauge_newNftToWallet() public {
         uint256 tokenId = _stakedA();
         AdjustRangeParams memory p = _adjustParams(tokenId, POOL_A, TS_A);
         _killGauge(GAUGE_A);
         vm.prank(staker);
-        vm.expectRevert(IRouterErrors.GaugeNotLive.selector);
-        router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
+        bytes memory ret = router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
+        (uint256 newId,) = abi.decode(ret, (uint256, uint128));
+        assertEq(IERC721(NFPM).ownerOf(newId), staker, "new NFT in the wallet");
+        assertEq(IERC721(NFPM).ownerOf(tokenId), staker, "old NFT in the wallet");
+        _assertRouterClean(_flowTokens());
     }
 
     /// @dev Adjusts the staker's AERO/WETH position (the reward is token0) into a range above the price, which takes
@@ -350,6 +360,44 @@ contract StakedTest is AeroFarmBase {
             assertEq(d.feeTokens[0].amount, fee);
         }
         assertEq(n, 1, "one TakeFees");
+    }
+
+    /// @dev With nothing to add, a compound only claims: the position stays staked, so the gauge's penalty window
+    /// (`depositBlock`) is not restarted and a repeated run cannot keep forfeiting the emissions.
+    function test_compound_staked_nothingToAdd_claimsOnly() public {
+        uint256 tokenId = _stakedA();
+        uint256 depositBlock = IDepositBlock(GAUGE_A).depositBlock(tokenId);
+        uint256 claimed = _earned(GAUGE_A, staker, tokenId);
+        assertGt(claimed, 0, "no emissions accrued");
+        uint256 fee = _fee(claimed, PERF_FEE_X64);
+        uint128 l0 = _liq(tokenId);
+        uint256 a0 = _bal(AERO, staker);
+
+        uint128 added = _compound(staker, _compoundParams(tokenId, _noSwaps()));
+
+        assertEq(added, 0, "nothing added");
+        assertEq(_liq(tokenId), l0, "liquidity");
+        assertEq(IDepositBlock(GAUGE_A).depositBlock(tokenId), depositBlock, "penalty window not restarted");
+        _assertStaked(GAUGE_A, staker, tokenId);
+        assertEq(_bal(AERO, routerFeeTaker), fee, "performance fee on the reward");
+        assertEq(_bal(AERO, staker) - a0, claimed - fee, "net reward to the user");
+        _assertRouterClean(_flowTokens());
+    }
+
+    function test_compound_staked_deadGauge_toWallet() public {
+        uint256 tokenId = _stakedA();
+        uint256 net = _earned(GAUGE_A, staker, tokenId);
+        net -= _fee(net, PERF_FEE_X64);
+        SwapParams[] memory swaps = new SwapParams[](2);
+        swaps[0] = _mockStep(AERO, net / 3, WETH, 0.0003 ether);
+        swaps[1] = _mockStep(AERO, net / 3, USDC_BASE, 1e6);
+        uint128 l0 = _liq(tokenId);
+        _killGauge(GAUGE_A);
+        uint128 added = _compound(staker, _compoundParams(tokenId, swaps));
+        assertGt(added, 0, "added");
+        assertEq(_liq(tokenId), l0 + added, "liquidity");
+        assertEq(IERC721(NFPM).ownerOf(tokenId), staker, "NFT in the wallet");
+        _assertRouterClean(_flowTokens());
     }
 
     function test_compound_staked_requiresApproveForClaim() public {
