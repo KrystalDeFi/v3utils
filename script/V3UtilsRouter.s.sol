@@ -44,7 +44,8 @@ contract V3UtilsRouterScript is Script {
         address farm; // zero when the chain has none
     }
 
-    bytes32 public constant SALT = keccak256("krystal.V3UtilsRouter");
+    /// @dev Not "krystal.V3UtilsRouter": that salt's router, 0x50eF…A705 on Base, is an abandoned first deploy.
+    bytes32 public constant SALT = keccak256("krystal.V3UtilsRouter.2");
     string internal constant ADDRESSES = "contracts.json";
 
     /// @dev Router calls left to the Safe on the chain being deployed.
