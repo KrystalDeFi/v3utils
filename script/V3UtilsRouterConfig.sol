@@ -32,6 +32,7 @@ library V3UtilsRouterConfig {
         address aeroGaugeFactory; // zero: no farm; else the farm goes on every aerodrome NFPM
         address aeroRewardToken; // AERO on Base, the leaf voter's RECEIPT_TOKEN (xAERO) elsewhere
         bool aeroCompound; // only AERO can be swapped, so only Base compounds
+        address ramsesVoter; // zero: the ramses adapter claims no RAM/xRAM gauge rewards before taking a position
         string verifier; // forge verify-contract --verifier
         string verifierUrl; // empty with etherscan: Etherscan v2 for the chain id
     }
@@ -72,6 +73,7 @@ library V3UtilsRouterConfig {
             c.aeroRewardToken = _address(json, at, "aeroRewardToken");
             c.aeroCompound = vm.parseJsonBool(json, _find(json, at, "aeroCompound"));
         }
+        c.ramsesVoter = _address(json, at, "ramsesVoter");
         c.verifier = vm.parseJsonString(json, _find(json, at, "verifier"));
         c.verifierUrl = vm.parseJsonString(json, _find(json, at, "verifierUrl"));
     }
@@ -105,7 +107,7 @@ library V3UtilsRouterConfig {
 
     /// @dev A misspelled override would otherwise fall back to the default without a word.
     function _requireKnownKeys(string memory json, string memory at) private pure {
-        string[14] memory known = [
+        string[15] memory known = [
             "name",
             "admin",
             "withdrawer",
@@ -118,6 +120,7 @@ library V3UtilsRouterConfig {
             "aeroGaugeFactory",
             "aeroRewardToken",
             "aeroCompound",
+            "ramsesVoter",
             "verifier",
             "verifierUrl"
         ];
