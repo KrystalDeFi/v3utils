@@ -231,7 +231,12 @@ abstract contract AeroFarmBase is RouterTestBase {
         returns (HarvestParams memory)
     {
         return HarvestParams({
-            nfpm: NFPM, tokenId: tokenId, swaps: swaps, destToken: destToken, performanceFeeX64: PERF_FEE_X64
+            nfpm: NFPM,
+            tokenId: tokenId,
+            swaps: swaps,
+            destToken: destToken,
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
     }
 
@@ -246,7 +251,8 @@ abstract contract AeroFarmBase is RouterTestBase {
             tokenId: tokenId,
             swaps: swaps,
             increase: IncreaseParams({minLiquidity: 0, deadline: block.timestamp}),
-            performanceFeeX64: PERF_FEE_X64
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
     }
 

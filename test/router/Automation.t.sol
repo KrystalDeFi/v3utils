@@ -113,7 +113,8 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
             tokenId: tokenId,
             swaps: _swaps1(_step(WETH, USDC, 0, 1)),
             destToken: USDC,
-            performanceFeeX64: PERF_FEE_X64
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
     }
 
@@ -185,7 +186,8 @@ contract AutomationUnstakedTest is UniV3FlowBase, AutomationOrders {
             tokenId: tokenId,
             swaps: new SwapParams[](0),
             increase: IncreaseParams({minLiquidity: 0, deadline: block.timestamp}),
-            performanceFeeX64: PERF_FEE_X64
+            performanceFeeX64: PERF_FEE_X64,
+            gasFeeX64: 0
         });
         uint128 added =
             abi.decode(_auto(aliceKey, alice, NFPM, tokenId, AutoAction.AUTO_COMPOUND, abi.encode(p)), (uint128));
