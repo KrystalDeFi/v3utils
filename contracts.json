@@ -55,11 +55,12 @@
     "structHash": "0xb486f83280f19cf652843b8f79e52572d589bbf9",
     "v3Automation": "0x6ed60864fb8fb610a65af5d16cef272548bc64d6",
     "v3Utils": "0xb4acbc082b5e7ded571c98ee4257778a9d784b36",
-    "v3UtilsRouter": "0x50ef5d122f3566211b60b9e39292803d0b7ba705",
-    "coreMint": "0xbf337525cce8c1a48c4213460e9ec45568ea2897",
-    "coreModify": "0xc8fb5e5a1100fdc818debce0b75570aa16aaea2b",
-    "aerodromeAdapter": "0xe460ee68dbc34be7dde19134ab3834adbe4b0dac",
-    "aeroGaugeFarm": "0xebb60c05fd5497ce8c718a083cbaa1b1f8288d2e"
+    "v3UtilsRouter": "0x5e7c5f77ab7c58128af1e57a14c4d59084b8d4bb",
+    "coreMint": "0x65f9fc1fa63055937c2eabd3accb98d03492b75a",
+    "coreModify": "0x90b3b9576828c81fb8f14134c1850d130350e6cc",
+    "aerodromeAdapter": "0xdab0f5a1498800770dd829fa9d7886c12ae83d9c",
+    "aeroGaugeFarm": "0xd65e93a46e8048f35600f3360fb059d6df419bac",
+    "uniV3Adapter": "0x282bb3257be4c7b8fd758c72fc127531eccfbe99"
   },
   "42161": {
     "nfpmLib": "0x5306493ccf612bc8564b30b0cdb7ff8fbd719a95",
