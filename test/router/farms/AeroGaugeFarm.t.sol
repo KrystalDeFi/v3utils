@@ -97,8 +97,8 @@ contract AeroGaugeFarmTest is AeroFarmBase {
         _farmCallReverting(abi.encodeCall(IFarm.checkStakeable, (NFPM, _key(WETH, USDC_BASE, TS_A))));
     }
 
-    function test_checkStakeable_deadGauge_reverts() public {
-        _killGauge(GAUGE_A);
+    function test_checkStakeable_unactivatedGauge_reverts() public {
+        _mockNotActivated(GAUGE_A);
         vm.expectRevert(IRouterErrors.GaugeNotLive.selector);
         _farmCallReverting(abi.encodeCall(IFarm.checkStakeable, (NFPM, _key(WETH, USDC_BASE, TS_A))));
     }

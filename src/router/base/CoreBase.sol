@@ -458,9 +458,9 @@ abstract contract CoreBase is IRouterErrors {
     }
 
     /// @dev Returns the router-held position where `_take` found it: restaked for `account` through the farm when
-    /// `staked` (`FarmUnsupported()` if the NFPM has no farm), else to `account`'s wallet. A farm whose gauge was
-    /// killed (`GaugeNotLive()`) takes no stake, so the position goes to the wallet rather than blocking every flow
-    /// on it; any other stake failure reverts.
+    /// `staked` (`FarmUnsupported()` if the NFPM has no farm), else to `account`'s wallet. A farm whose gauge the
+    /// voter never activated (`GaugeNotLive()`) takes no stake, so the position goes to the wallet rather than blocking
+    /// every flow on it; any other stake failure reverts. A gauge Aero killed still takes the stake.
     function _putBack(address nfpm, uint256 tokenId, address account, bool staked) internal {
         if (staked) {
             address farm = _farm(nfpm);

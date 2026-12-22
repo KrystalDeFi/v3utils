@@ -68,9 +68,9 @@ contract StakedTest is AeroFarmBase {
         this.mintAs(staker, p);
     }
 
-    function test_mintAndStake_deadGauge_reverts() public {
+    function test_mintAndStake_unactivatedGauge_reverts() public {
         SwapAndMintParams memory p = _mintParams(_key(WETH, USDC_BASE, TS_A), POOL_A, 1 ether, 2_500e6, true);
-        _killGauge(GAUGE_A);
+        _mockNotActivated(GAUGE_A);
         vm.expectRevert(IRouterErrors.GaugeNotLive.selector);
         this.mintAs(staker, p);
     }
@@ -173,21 +173,21 @@ contract StakedTest is AeroFarmBase {
         _assertRouterClean(_flowTokens());
     }
 
-    /// @dev Controller decision 4: a full withdraw is the user's way out even from a killed gauge.
-    function test_decrease_full_staked_deadGauge_endsInWallet() public {
+    /// @dev Controller decision 4: a full withdraw is the user's way out even from a gauge that takes no stake.
+    function test_decrease_full_staked_unactivatedGauge_endsInWallet() public {
         uint256 tokenId = _stakedA();
-        _killGauge(GAUGE_A);
+        _mockNotActivated(GAUGE_A);
         _decrease(staker, tokenId, type(uint128).max, WETH);
         assertEq(IERC721(NFPM).ownerOf(tokenId), staker, "NFT in the wallet");
         _assertRouterClean(_flowTokens());
     }
 
-    /// @dev A killed gauge takes no restake: what remains of a partial withdraw goes to the wallet instead of
-    /// blocking the flow.
-    function test_decrease_partial_staked_deadGauge_restOfPositionToWallet() public {
+    /// @dev A gauge the voter never activated takes no restake: what remains of a partial withdraw goes to the wallet
+    /// instead of blocking the flow.
+    function test_decrease_partial_staked_unactivatedGauge_restOfPositionToWallet() public {
         uint256 tokenId = _stakedA();
         uint128 l0 = _liq(tokenId);
-        _killGauge(GAUGE_A);
+        _mockNotActivated(GAUGE_A);
         this.decreaseAs(staker, tokenId, l0 / 3);
         assertEq(_liq(tokenId), l0 - l0 / 3, "rest of the liquidity");
         assertEq(IERC721(NFPM).ownerOf(tokenId), staker, "NFT in the wallet");
@@ -257,10 +257,10 @@ contract StakedTest is AeroFarmBase {
         _assertRouterClean(_flowTokens());
     }
 
-    function test_adjustRange_staked_deadGauge_newNftToWallet() public {
+    function test_adjustRange_staked_unactivatedGauge_newNftToWallet() public {
         uint256 tokenId = _stakedA();
         AdjustRangeParams memory p = _adjustParams(tokenId, POOL_A, TS_A);
-        _killGauge(GAUGE_A);
+        _mockNotActivated(GAUGE_A);
         vm.prank(staker);
         bytes memory ret = router.execute(abi.encodeCall(ICoreModify.adjustRange, (p)));
         (uint256 newId,) = abi.decode(ret, (uint256, uint128));
@@ -384,7 +384,7 @@ contract StakedTest is AeroFarmBase {
         _assertRouterClean(_flowTokens());
     }
 
-    function test_compound_staked_deadGauge_toWallet() public {
+    function test_compound_staked_unactivatedGauge_toWallet() public {
         uint256 tokenId = _stakedA();
         uint256 net = _earned(GAUGE_A, staker, tokenId);
         net -= _fee(net, PERF_FEE_X64);
@@ -392,7 +392,7 @@ contract StakedTest is AeroFarmBase {
         swaps[0] = _mockStep(AERO, net / 3, WETH, 0.0003 ether);
         swaps[1] = _mockStep(AERO, net / 3, USDC_BASE, 1e6);
         uint128 l0 = _liq(tokenId);
-        _killGauge(GAUGE_A);
+        _mockNotActivated(GAUGE_A);
         uint128 added = _compound(staker, _compoundParams(tokenId, swaps));
         assertGt(added, 0, "added");
         assertEq(_liq(tokenId), l0 + added, "liquidity");

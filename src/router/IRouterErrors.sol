@@ -101,7 +101,8 @@ interface IRouterErrors {
     // ---- farms
     /// @dev No pool for the key, or the pool's gauge is not one of the farm's gauge factory for this NFPM.
     error InvalidGauge();
-    /// @dev Staking into a gauge the voter no longer runs (killed or never activated).
+    /// @dev Staking into a gauge the voter has not activated. A gauge Aero killed (emission cap cleared) stays
+    /// activated and takes the stake.
     error GaugeNotLive();
 
     /// @dev v4utils' event payload, so the backend's `TakeFees` decoding applies unchanged.

@@ -80,7 +80,8 @@ contract AeroGaugeFarm is IFarm, IRouterErrors {
     }
 
     /// @inheritdoc IFarm
-    /// @dev `InvalidGauge()` without a gauge of `gaugeFactory` for the pool, `GaugeNotLive()` when it is killed.
+    /// @dev `InvalidGauge()` without a gauge of `gaugeFactory` for the pool, `GaugeNotLive()` when the voter has not
+    /// activated it (see `AeroGauge.requireLive`).
     function checkStakeable(address nfpm, PoolKey calldata key) external payable onlyDelegateCall {
         address gauge = AeroGauge.ofPool(gaugeFactory, nfpm, key.token0, key.token1, key.tickSpacing);
         AeroGauge.requireLive(gaugeFactory, gauge);
@@ -89,7 +90,8 @@ contract AeroGaugeFarm is IFarm, IRouterErrors {
     // ---------------------------------------------------------------- custody and rewards
 
     /// @inheritdoc IFarm
-    /// @dev Into the position's gauge, which must be live (`GaugeNotLive()`), with `account` as the depositor.
+    /// @dev Into the position's gauge, which the voter must have activated (`GaugeNotLive()`), with `account` as the
+    /// depositor.
     function stake(address nfpm, uint256 tokenId, address account) external payable onlyDelegateCall {
         address gauge = AeroGauge.ofToken(gaugeFactory, nfpm, tokenId);
         AeroGauge.requireLive(gaugeFactory, gauge);

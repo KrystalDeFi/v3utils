@@ -80,7 +80,8 @@ library AeroGauge {
         if (gauge == address(0)) revert IRouterErrors.InvalidGauge();
     }
 
-    /// @dev Reverts `GaugeNotLive()` unless the voter runs `gauge` (not killed).
+    /// @dev Reverts `GaugeNotLive()` unless the voter has activated `gauge`. Aero kills a gauge by clearing its
+    /// emission cap, which leaves it activated: a killed gauge passes and takes the stake, and pays nothing.
     function requireLive(address gaugeFactory, address gauge) internal view {
         if (!IAeroLeafVoter(IAeroGaugeFactory(gaugeFactory).leafVoter()).isActivated(gauge)) {
             revert IRouterErrors.GaugeNotLive();

@@ -38,8 +38,8 @@ contract CoreMint is ICoreMint, CoreBase {
     /// @dev The fees are transferred at step 2, before the mint; their `TakeFees` events are emitted after it, with
     /// the minted tokenId (as V3Utils does), since a v3-style NFPM keeps its next id private.
     /// With `stake`, the NFPM's farm checks the pool before anything moves (`FarmUnsupported()` if there is no farm;
-    /// the farm's own error, e.g. no or dead gauge, otherwise) and stakes the minted NFT for the caller; its reward
-    /// token is tracked in the ledger, so anything the farm pays the router reaches the caller.
+    /// the farm's own error, e.g. no gauge or one never activated, otherwise) and stakes the minted NFT for the
+    /// caller; its reward token is tracked in the ledger, so anything the farm pays the router reaches the caller.
     function swapAndMint(SwapAndMintParams calldata params)
         external
         payable

@@ -192,7 +192,7 @@ abstract contract AeroFarmBase is RouterTestBase {
     }
 
     /// @dev The voter reports `gauge` as not activated. Aero's kill does not do this: see `_clearEmissionCap`.
-    function _killGauge(address gauge) internal {
+    function _mockNotActivated(address gauge) internal {
         vm.mockCall(LEAF_VOTER, abi.encodeCall(ITestLeafVoter.isActivated, (gauge)), abi.encode(false));
     }
 
