@@ -3,7 +3,8 @@ pragma solidity ^0.8.0;
 
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {RamsesV3Adapter} from "../../../src/router/adapters/RamsesV3Adapter.sol";
+import {IRouterErrors} from "../../../src/router/IRouterErrors.sol";
+import {RamsesV3Adapter, IRamsesVoter} from "../../../src/router/adapters/RamsesV3Adapter.sol";
 import {CoreModify} from "../../../src/router/modules/CoreModify.sol";
 import {ICoreModify} from "../../../src/router/interfaces/ICoreModify.sol";
 import {DecreaseAndSwapParams, DecreaseParams, SwapParams} from "../../../src/router/RouterTypes.sol";
@@ -58,5 +59,32 @@ contract RamsesV3RewardsTest is RouterTestBase {
         assertEq(IERC20(RAM).balanceOf(address(router)), 0, "no RAM on the router");
         assertEq(IERC20(XRAM).balanceOf(address(router)), 0, "no xRAM on the router");
         assertGt(IERC20(RAM).balanceOf(owner), ownerBefore, "the day's RAM paid to the owner");
+    }
+
+    /// Sent to the router instead of approved: the pool has a gauge, so the position is farming and stays put.
+    function test_directTransfer_gaugedPool_reverts() public {
+        vm.prank(owner);
+        vm.expectRevert(IRouterErrors.FarmingPosition.selector);
+        IERC721(NFPM).safeTransferFrom(owner, address(router), TOKEN_ID, _decreaseHalf());
+        assertEq(IERC721(NFPM).ownerOf(TOKEN_ID), owner, "the owner keeps the NFT");
+    }
+
+    /// Without a gauge on the pool (mocked away) the same transfer runs the flow.
+    function test_directTransfer_noGauge_works() public {
+        vm.mockCall(VOTER, abi.encodeWithSelector(IRamsesVoter.gaugeForPool.selector), abi.encode(address(0)));
+        uint256 before = IERC20(WHYPE).balanceOf(owner);
+        vm.prank(owner);
+        IERC721(NFPM).safeTransferFrom(owner, address(router), TOKEN_ID, _decreaseHalf());
+        assertEq(IERC721(NFPM).ownerOf(TOKEN_ID), owner, "NFT back with the owner");
+        assertGt(IERC20(WHYPE).balanceOf(owner), before, "principal paid to the owner");
+    }
+
+    function _decreaseHalf() internal view returns (bytes memory) {
+        DecreaseAndSwapParams memory p;
+        p.nfpm = NFPM;
+        p.tokenId = TOKEN_ID;
+        p.decrease = DecreaseParams({liquidity: LIQUIDITY / 2, amount0Min: 0, amount1Min: 0, deadline: block.timestamp});
+        p.swaps = new SwapParams[](0);
+        return abi.encodeCall(ICoreModify.decreaseAndSwap, (p));
     }
 }

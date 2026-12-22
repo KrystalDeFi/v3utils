@@ -32,6 +32,7 @@ interface IRamsesNfpm {
 interface IRamsesVoter {
     function ram() external view returns (address);
     function xRam() external view returns (address);
+    function gaugeForPool(address pool) external view returns (address);
 }
 
 interface IRamsesDeployer {
@@ -49,10 +50,13 @@ contract RamsesV3Adapter is AdapterBase {
     /// @dev The gauge reward tokens the NFPM claims; zero when the chain's NFPMs have no voter.
     address public immutable ram;
     address public immutable xRam;
+    /// @dev Zero when the chain's NFPMs have no voter.
+    address public immutable voter;
 
-    constructor(address voter) {
-        ram = voter == address(0) ? address(0) : IRamsesVoter(voter).ram();
-        xRam = voter == address(0) ? address(0) : IRamsesVoter(voter).xRam();
+    constructor(address voter_) {
+        voter = voter_;
+        ram = voter_ == address(0) ? address(0) : IRamsesVoter(voter_).ram();
+        xRam = voter_ == address(0) ? address(0) : IRamsesVoter(voter_).xRam();
     }
 
     /// @dev `increaseLiquidity`/`decreaseLiquidity` claim the position's RAM/xRAM gauge rewards for whoever owns the
@@ -64,6 +68,14 @@ contract RamsesV3Adapter is AdapterBase {
         tokens[0] = ram;
         tokens[1] = xRam;
         try IRamsesNfpm(nfpm).getReward(tokenId, tokens) {} catch {}
+    }
+
+    /// @dev Every position of a gauged pool earns, with no staking step, so the pool having a gauge is what counts.
+    function checkNotFarming(address nfpm, uint256 tokenId) external payable override onlyDelegateCall {
+        if (voter == address(0)) return;
+        if (IRamsesVoter(voter).gaugeForPool(_pool(nfpm, _position(nfpm, tokenId).key)) != address(0)) {
+            revert FarmingPosition();
+        }
     }
 
     function _position(address nfpm, uint256 tokenId) internal view override returns (Position memory p) {

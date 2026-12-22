@@ -111,13 +111,9 @@ contract AlgebraIntegralAdapter is AdapterBase {
     /// compound) would otherwise not touch them at all. Collecting is best effort: a farming that refuses (an ended or
     /// deactivated incentive) must never block a flow, withdrawals included.
     function beforeCustody(address nfpm, uint256 tokenId) external payable override onlyDelegateCall {
-        (bool ok, bytes memory ret) = _view(nfpm, abi.encodeCall(IIntegralFarmingNfpm.farmingCenter, ()), 32);
-        if (!ok) return;
-        address center = abi.decode(ret, (address));
+        address center = _farmedIn(nfpm, tokenId);
         if (center == address(0)) return;
-        (ok, ret) = _view(nfpm, abi.encodeCall(IIntegralFarmingNfpm.tokenFarmedIn, (tokenId)), 32);
-        if (!ok || abi.decode(ret, (address)) != center) return;
-        (ok, ret) = _view(center, abi.encodeCall(IFarmingCenter.deposits, (tokenId)), 32);
+        (bool ok, bytes memory ret) = _view(center, abi.encodeCall(IFarmingCenter.deposits, (tokenId)), 32);
         if (!ok) return;
         bytes32 incentiveId = abi.decode(ret, (bytes32));
         if (incentiveId == bytes32(0)) return;
@@ -128,6 +124,20 @@ contract AlgebraIntegralAdapter is AdapterBase {
             abi.decode(ret, (address, address, address, uint256));
         if (_inFarmingBuffer(nfpm, center, key.pool, incentiveId, tokenId)) return;
         try IFarmingCenter(center).collectRewards(key, tokenId) {} catch {}
+    }
+
+    function checkNotFarming(address nfpm, uint256 tokenId) external payable override onlyDelegateCall {
+        if (_farmedIn(nfpm, tokenId) != address(0)) revert FarmingPosition();
+    }
+
+    /// @dev The NFPM's farming center when `tokenId` is farmed in it, else zero.
+    function _farmedIn(address nfpm, uint256 tokenId) private view returns (address center) {
+        (bool ok, bytes memory ret) = _view(nfpm, abi.encodeCall(IIntegralFarmingNfpm.farmingCenter, ()), 32);
+        if (!ok) return address(0);
+        center = abi.decode(ret, (address));
+        if (center == address(0)) return address(0);
+        (ok, ret) = _view(nfpm, abi.encodeCall(IIntegralFarmingNfpm.tokenFarmedIn, (tokenId)), 32);
+        if (!ok || abi.decode(ret, (address)) != center) return address(0);
     }
 
     /// @dev A center without `eternalFarming()` or a farming without `defaultFarmingBuffer()` predates the buffer:

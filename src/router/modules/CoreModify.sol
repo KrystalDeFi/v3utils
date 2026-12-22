@@ -130,7 +130,7 @@ contract CoreModify is ICoreModify, CoreBase {
         // router knows the replaced position itself)
         RouterStorage.Layout storage rs = RouterStorage.layout();
         rs.mintedTokenId = m.tokenId;
-        if (rs.automationAccount == address(0)) {
+        if (rs.automationAccount == address(0) || rs.delivered) {
             rs.mintedFromNfpm = t.nfpm;
             rs.mintedFromTokenId = t.tokenId;
         }

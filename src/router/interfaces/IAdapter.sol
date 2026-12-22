@@ -51,6 +51,10 @@ interface IAdapter {
     /// still in the account's wallet: called just before the router takes it, so that payment is not the router's.
     function beforeCustody(address nfpm, uint256 tokenId) external payable;
 
+    /// @notice Reverts `FarmingPosition()` when the protocol pays `tokenId`'s farming rewards to the NFT's owner: called for
+    /// an NFT already sent to the router, where `beforeCustody` would come too late.
+    function checkNotFarming(address nfpm, uint256 tokenId) external payable;
+
     /// @notice Collects everything owed to the position (principal and fees) to the router.
     function collect(address nfpm, uint256 tokenId) external payable returns (uint256 amount0, uint256 amount1);
 }

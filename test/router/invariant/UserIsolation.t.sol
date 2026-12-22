@@ -87,6 +87,10 @@ contract HookToken {
     }
 }
 
+interface ITestSafeTransfer {
+    function safeTransferFrom(address from, address to, uint256 tokenId, bytes calldata data) external;
+}
+
 /// @dev The fuzzed actors. An attacker calls every public path of the router with arbitrary params, and controls the
 /// swap router (`MockSwapRouter`, whose `swapAtAndCall` makes a call of the attacker's choice mid-flow) and a hook
 /// token. An honest operator runs signed orders for the automation victim. Every call snapshots the users it must
@@ -159,9 +163,20 @@ contract IsolationHandler is OrderV6Builder {
         walletIds = walletIds_;
         autoIds = autoIds_;
         attackerIds = attackerIds_;
-        string[9] memory n =
-            ["decrease", "adjust", "compound", "harvest", "increase", "mint", "raw", "direct", "operator"];
-        for (uint256 i; i < 9; ++i) {
+        string[11] memory n = [
+            "decrease",
+            "adjust",
+            "compound",
+            "harvest",
+            "increase",
+            "mint",
+            "raw",
+            "direct",
+            "operator",
+            "transfer",
+            "victimTransfer"
+        ];
+        for (uint256 i; i < 11; ++i) {
             names.push(n[i]);
         }
     }
@@ -243,6 +258,73 @@ contract IsolationHandler is OrderV6Builder {
         bytes memory ret =
             _attack("mint", abi.encodeCall(ICoreMint.swapAndMint, (p)), value % 4 == 0 ? value % 0.1 ether : 0);
         if (ret.length != 0) attackerIds.push(abi.decode(ret, (uint256)));
+    }
+
+    /// @dev The attacker sends one of its NFTs to the router with a flow that names it or any other position.
+    function attackTransfer(uint256 idSeed, uint256 otherSeed, bool other, uint8 kind, uint256 swapSeed) external {
+        uint256 id = attackerIds[uint256(keccak256(abi.encode(idSeed))) % attackerIds.length];
+        bytes memory data = _transferData(other ? _pickId(otherSeed) : id, kind, _steps(swapSeed));
+        Snap[] memory before = _snapAll();
+        tries["transfer"]++;
+        vm.prank(attacker);
+        try ITestSafeTransfer(nfpm).safeTransferFrom(attacker, address(router), id, data) {
+            wins["transfer"]++;
+        } catch {}
+        _compareAll("transfer", before);
+    }
+
+    /// @dev The wallet victim sends its own NFT, swapping through the attacker's swap router: it gets the NFT back and
+    /// nobody else loses.
+    function victimTransfer(uint256 idSeed, uint8 kind, uint256 swapSeed) external {
+        uint256 id = walletIds[idSeed % walletIds.length];
+        // harvest or compound: the victim keeps its liquidity for later calls
+        bytes memory data = _transferData(id, 2 + kind % 2, _steps(swapSeed));
+        Snap[] memory before = new Snap[](2);
+        before[0] = _snap(autoVictim, autoIds);
+        before[1] = _snap(attacker, attackerIds);
+        tries["victimTransfer"]++;
+        vm.prank(walletVictim);
+        try ITestSafeTransfer(nfpm).safeTransferFrom(walletVictim, address(router), id, data) {
+            wins["victimTransfer"]++;
+        } catch {}
+        if (IERC721(nfpm).ownerOf(id) != walletVictim) _violation("victimTransfer", "position", walletVictim, id);
+        // the attacker may only gain; its own mid-flow calls can cost it nothing here
+        _compareAll("victimTransfer", before);
+    }
+
+    function _transferData(uint256 id, uint8 kind, SwapParams[] memory swaps) internal view returns (bytes memory) {
+        kind %= 4;
+        if (kind == 0) {
+            DecreaseAndSwapParams memory p;
+            p.nfpm = nfpm;
+            p.tokenId = id;
+            p.decrease = DecreaseParams(1e6, 0, 0, block.timestamp);
+            p.swaps = swaps;
+            p.destToken = weth;
+            return abi.encodeCall(ICoreModify.decreaseAndSwap, (p));
+        }
+        if (kind == 1) {
+            AdjustRangeParams memory p;
+            p.nfpm = nfpm;
+            p.tokenId = id;
+            p.swaps = swaps;
+            (int24 lower, int24 upper) = _range(8);
+            p.mint = MintParams(lower, upper, 0, block.timestamp);
+            return abi.encodeCall(ICoreModify.adjustRange, (p));
+        }
+        if (kind == 2) {
+            HarvestParams memory p;
+            p.nfpm = nfpm;
+            p.tokenId = id;
+            p.swaps = swaps;
+            return abi.encodeCall(ICoreModify.harvest, (p));
+        }
+        CompoundParams memory c;
+        c.nfpm = nfpm;
+        c.tokenId = id;
+        c.swaps = swaps;
+        c.increase = IncreaseParams(0, block.timestamp);
+        return abi.encodeCall(ICoreModify.compound, (c));
     }
 
     /// @dev A registered (or random) selector with arbitrary calldata.
@@ -462,7 +544,7 @@ contract IsolationHandler is OrderV6Builder {
         uint256 s = autoIds[(r >> 8) % autoIds.length];
         uint256[] memory ids = new uint256[](1);
         ids[0] = s;
-        uint256 k = (r >> 16) % 9;
+        uint256 k = (r >> 16) % 10;
         if (k == 0) return (nfpm, abi.encodeCall(IERC721.transferFrom, (walletVictim, attacker, w)));
         if (k == 1) {
             return (nfpm, abi.encodeWithSignature("safeTransferFrom(address,address,uint256)", walletVictim, router, w));
@@ -482,6 +564,15 @@ contract IsolationHandler is OrderV6Builder {
         if (k == 4) return (gauge, abi.encodeCall(ITestGauge.withdrawFrom, (s, autoVictim)));
         if (k == 5) return (gauge, abi.encodeCall(ITestGauge.claimEmissions, (autoVictim, attacker, ids)));
         if (k == 6) return (usdc, abi.encodeCall(IERC20.transferFrom, (walletVictim, attacker, 1e6)));
+        if (k == 9) {
+            // the attacker's own NFT, sent mid-flow with a flow on the victim's
+            bytes memory d = _transferData(w, uint8(r >> 24), new SwapParams[](0));
+            return
+                (
+                    nfpm,
+                    abi.encodeCall(ITestSafeTransfer.safeTransferFrom, (attacker, address(router), attackerIds[0], d))
+                );
+        }
         if (k == 7) return (address(router), abi.encodeCall(V3UtilsRouter.withdrawERC20, (IERC20(weth), attacker)));
         return (address(router), abi.encodeCall(V3UtilsRouter.executeAutomation, (autoVictim, nfpm, s, 1, "", "", "")));
     }
@@ -601,6 +692,11 @@ contract UserIsolationInvariantTest is AeroFarmBase {
         hook.mint(isoAttacker, 1e30);
         vm.prank(isoAttacker);
         hook.approve(address(router), type(uint256).max);
+        // the attacker's mid-flow code may send its NFTs
+        vm.startPrank(isoAttacker);
+        IERC721(NFPM).setApprovalForAll(address(swapper), true);
+        IERC721(NFPM).setApprovalForAll(address(hook), true);
+        vm.stopPrank();
         deal(WETH, address(swapper), 10_000 ether);
         deal(USDC_BASE, address(swapper), 10_000_000e6);
         deal(AERO, address(swapper), 10_000_000e18);
@@ -618,7 +714,7 @@ contract UserIsolationInvariantTest is AeroFarmBase {
         );
         vm.deal(address(handler), 10 ether);
 
-        bytes4[] memory sels = new bytes4[](9);
+        bytes4[] memory sels = new bytes4[](11);
         sels[0] = IsolationHandler.attackDecrease.selector;
         sels[1] = IsolationHandler.attackAdjust.selector;
         sels[2] = IsolationHandler.attackCompound.selector;
@@ -628,6 +724,8 @@ contract UserIsolationInvariantTest is AeroFarmBase {
         sels[6] = IsolationHandler.attackRaw.selector;
         sels[7] = IsolationHandler.attackDirect.selector;
         sels[8] = IsolationHandler.operatorRun.selector;
+        sels[9] = IsolationHandler.attackTransfer.selector;
+        sels[10] = IsolationHandler.victimTransfer.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: sels}));
         targetContract(address(handler));
     }
@@ -672,6 +770,7 @@ contract UserIsolationInvariantTest is AeroFarmBase {
         assertEq(vm.load(address(router), bytes32(base + 12)), bytes32(0), "mintedTokenId");
         assertEq(vm.load(address(router), bytes32(base + 14)), bytes32(0), "mintedFromNfpm");
         assertEq(vm.load(address(router), bytes32(base + 15)), bytes32(0), "mintedFromTokenId");
+        assertEq(vm.load(address(router), bytes32(base + 16)), bytes32(0), "delivered");
 
         // the router holds nothing and leaves no allowance behind
         address[4] memory tokens = [WETH, USDC_BASE, AERO, address(hook)];

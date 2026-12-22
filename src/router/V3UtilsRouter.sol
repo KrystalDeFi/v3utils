@@ -20,8 +20,9 @@ import {IFarm} from "./interfaces/IFarm.sol";
 import {OrderV6, OrderV6Enums} from "./order/OrderV6.sol";
 
 /// @notice Fixed (non-upgradeable) entry point for every v3-style position, staked or not; it is the address users
-/// approve on NFPMs and farms. Flows run in modules chosen by selector, by DELEGATECALL, through two entry points:
-/// `execute` (users; msg.sender is the account) and `executeAutomation` (operator, under a signed order). Modules
+/// approve on NFPMs and farms. Flows run in modules chosen by selector, by DELEGATECALL, through three entry points:
+/// `execute` (users; msg.sender is the account), `onERC721Received` (users, without an approval: they send the NFT with
+/// the flow as `data`) and `executeAutomation` (operator, under a signed order). Modules
 /// delegatecall a per-NFPM adapter and an optional per-NFPM farm. Roles, pause, reentrancy, order checks, cancel,
 /// rescue and the NFT receive guard live here.
 /// @dev Shared config and flow state is in the `RouterStorage` slot. The router's own storage (roles, pause,
@@ -136,7 +137,23 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         // truncating to the selector is the point; data shorter than 4 bytes pads with zeros and finds no module
         // forge-lint: disable-next-line(unsafe-typecast)
         ret = _delegate(bytes4(data), data);
-        (address nfpm, uint256 minted) = _linkUserMint(msg.sender);
+        _linkUserFlow(msg.sender);
+    }
+
+    /// @dev Runs `data`, as `execute` would, on the NFT `from` sent the router, for `from`: the flow may act on no other
+    /// position and must leave the NFT with `from`. It carries no native, and `msg.sender` is the NFPM.
+    function _executeDelivered(address from, uint256 tokenId, bytes calldata data) private nonReentrant whenNotPaused {
+        RouterStorage.layout().delivered = true;
+        // truncating to the selector is the point, as in `execute`
+        // forge-lint: disable-next-line(unsafe-typecast)
+        _runFor(from, msg.sender, tokenId, bytes4(data), data);
+        RouterStorage.layout().delivered = false;
+        if (IERC721(msg.sender).ownerOf(tokenId) != from) revert NftNotReturned();
+        _linkUserFlow(from);
+    }
+
+    function _linkUserFlow(address account) private {
+        (address nfpm, uint256 minted) = _linkUserMint(account);
         if (minted != 0) _recordReference(nfpm, minted);
     }
 
@@ -204,17 +221,25 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         emit OrderExecuted(account, digest, nfpm, tokenId, action);
     }
 
-    /// @dev Records the automation target, delegatecalls the flow mapped to `action` and clears the record.
+    /// @dev Runs the flow mapped to `action`.
     function _runFlow(address account, address nfpm, uint256 tokenId, uint8 action, bytes calldata actionData)
         private
         returns (bytes memory ret)
     {
-        RouterStorage.Layout storage s = RouterStorage.layout();
-        bytes4 sel = s.autoSelector[action];
+        bytes4 sel = RouterStorage.layout().autoSelector[action];
         if (sel == bytes4(0)) revert UnknownSelector();
+        return _runFor(account, nfpm, tokenId, sel, abi.encodePacked(sel, actionData));
+    }
+
+    /// @dev Records the account and its one target, delegatecalls the flow and clears the record.
+    function _runFor(address account, address nfpm, uint256 tokenId, bytes4 sel, bytes memory data)
+        private
+        returns (bytes memory ret)
+    {
+        RouterStorage.Layout storage s = RouterStorage.layout();
         s.automationAccount = account;
         s.automationTarget = keccak256(abi.encode(nfpm, tokenId));
-        ret = _delegate(sel, abi.encodePacked(sel, actionData));
+        ret = _delegate(sel, data);
         s.automationAccount = address(0);
         s.automationTarget = bytes32(0);
     }
@@ -383,17 +408,21 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
 
     // ---------------------------------------------------------------- receivers
 
-    /// @dev Accepts an NFT only from a registered NFPM and only the one a farm recorded in `expectedNft` before
-    /// bringing it in.
-    function onERC721Received(address, address from, uint256 tokenId, bytes calldata)
+    /// @notice Lets an owner run a flow without approving the router: `nfpm.safeTransferFrom(owner, router, tokenId, data)`
+    /// with `data` as for `execute`, naming that position. The NFT and everything the flow pays go to `from`. A position
+    /// that earns farming rewards reverts `FarmingPosition()`: it needs the approval and `execute`.
+    /// @dev Only from a registered NFPM, which vouches for `from`. The NFT a farm recorded in `expectedNft` before
+    /// bringing it in mid-flow is just accepted.
+    function onERC721Received(address, address from, uint256 tokenId, bytes calldata data)
         external
-        view
         override
         returns (bytes4)
     {
         RouterStorage.Layout storage s = RouterStorage.layout();
-        if (s.adapter[msg.sender] == address(0) || s.expectedNft != keccak256(abi.encode(msg.sender, from, tokenId))) {
-            revert UnexpectedNft();
+        if (s.adapter[msg.sender] == address(0)) revert UnexpectedNft();
+        if (s.expectedNft != keccak256(abi.encode(msg.sender, from, tokenId))) {
+            if (data.length == 0 || from == address(0) || from == address(this)) revert UnexpectedNft();
+            _executeDelivered(from, tokenId, data);
         }
         return IERC721Receiver.onERC721Received.selector;
     }

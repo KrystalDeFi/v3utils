@@ -3,6 +3,7 @@ pragma solidity ^0.8.0;
 
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IRouterErrors} from "../../../src/router/IRouterErrors.sol";
 import {RamsesV3Adapter, IRamsesNfpm, IRamsesVoter} from "../../../src/router/adapters/RamsesV3Adapter.sol";
 import {CoreModify} from "../../../src/router/modules/CoreModify.sol";
 import {ICoreModify} from "../../../src/router/interfaces/ICoreModify.sol";
@@ -45,13 +46,30 @@ contract RamsesV3RewardsRobinhoodTest is RouterTestBase {
         assertGt(IERC20(ram).balanceOf(address(router)), 0, "RAM on the router");
     }
 
-    function _decreaseHalfAfterADay(address voter) internal {
+    function test_directTransfer_gaugedPool_reverts() public {
+        _findPosition();
+        _register(NFPM, address(new RamsesV3Adapter(VOTER)), address(0));
+        DecreaseAndSwapParams memory p;
+        p.nfpm = NFPM;
+        p.tokenId = tokenId;
+        p.decrease = DecreaseParams({liquidity: 1, amount0Min: 0, amount1Min: 0, deadline: block.timestamp});
+        vm.prank(owner);
+        vm.expectRevert(IRouterErrors.FarmingPosition.selector);
+        IERC721(NFPM)
+            .safeTransferFrom(owner, address(router), tokenId, abi.encodeCall(ICoreModify.decreaseAndSwap, (p)));
+        assertEq(IERC721(NFPM).ownerOf(tokenId), owner, "the owner keeps the NFT");
+    }
+
+    /// @dev Sets `owner` and returns the position's liquidity; skips the test when the position is unusable.
+    function _findPosition() internal returns (uint128 liquidity) {
         (bool ok, bytes memory ret) = NFPM.staticcall(abi.encodeCall(IERC721.ownerOf, (tokenId)));
         if (ok) owner = abi.decode(ret, (address));
-        uint128 liquidity;
         if (owner != address(0)) (,,,,, liquidity,,,,) = IRamsesNfpm(NFPM).positions(tokenId);
         vm.skip(liquidity == 0 || owner.code.length > 0, "the position is gone or no longer an EOA's");
+    }
 
+    function _decreaseHalfAfterADay(address voter) internal {
+        uint128 liquidity = _findPosition();
         _register(NFPM, address(new RamsesV3Adapter(voter)), address(0));
         vm.prank(owner);
         IERC721(NFPM).setApprovalForAll(address(router), true);

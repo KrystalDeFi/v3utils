@@ -446,7 +446,8 @@ What changed from the spec while building it (all within §9, or called out as a
   needs only a new module and a mapping. The `executeAutomation` selector is unchanged (an enum encodes as `uint8`).
 - **`expectedNft` record instead of a farm hook.** A farm that brings an NFT in by `safeTransferFrom` (an Aero gauge's
   `withdrawFrom`) sets `RouterStorage.expectedNft = keccak256(abi.encode(nfpm, from, tokenId))`; `onERC721Received`
-  accepts only that. The router clears it after every module call.
+  accepts only that. The router clears it after every module call. Since 2026-12-22 an NFT its owner sends with a flow as
+  `data` is also accepted: see `2026-12-22-router-direct-transfer-design.md`.
 - **Router-own selectors are guarded by a test, not router code.** `setModule` accepts any selector, including one
   of the router's own; `Selectors.t.sol` checks every module, adapter and farm selector against the router's ABI
   (kept by hand; update it when the router gains a function). That is enough because `execute` only ever dispatches

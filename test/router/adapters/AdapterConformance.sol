@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.0;
 
+import {Vm} from "forge-std/Vm.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
@@ -8,7 +9,16 @@ import {TickMath} from "v3-core/libraries/TickMath.sol";
 import {CoreBase} from "../../../src/router/base/CoreBase.sol";
 import {IRouterErrors} from "../../../src/router/IRouterErrors.sol";
 import {IAdapter} from "../../../src/router/interfaces/IAdapter.sol";
-import {PoolKey, Position} from "../../../src/router/RouterTypes.sol";
+import {CoreModify} from "../../../src/router/modules/CoreModify.sol";
+import {ICoreModify} from "../../../src/router/interfaces/ICoreModify.sol";
+import {
+    PoolKey,
+    Position,
+    MintParams,
+    DecreaseParams,
+    DecreaseAndSwapParams,
+    AdjustRangeParams
+} from "../../../src/router/RouterTypes.sol";
 import {RouterTestBase} from "../RouterTestBase.sol";
 
 /// @dev Test module: runs the adapter through the router the way a real module does (DELEGATECALL, so the adapter
@@ -202,6 +212,62 @@ abstract contract AdapterConformance is RouterTestBase {
         assertGe(c0, d0, "collect covers decrease0");
         assertGe(c1, d1, "collect covers decrease1");
         assertGt(c0 + c1, 0, "something collected");
+    }
+
+    /// Every NFPM's own `safeTransferFrom` reaches the router: a user with no approval rebalances, then exits.
+    function test_conformance_directTransfer() public {
+        address module = address(new CoreModify());
+        _registerModule(ICoreModify.adjustRange.selector, module);
+        _registerModule(ICoreModify.decreaseAndSwap.selector, module);
+        address user = makeAddr("acUser");
+        (uint256 tokenId,, uint256 used0, uint256 used1) = abi.decode(
+            _exec(abi.encodeCall(AdapterHarness.mint, (f.nfpm, f.key, f.tickLower, f.tickUpper, f.amount0, f.amount1))),
+            (uint256, uint128, uint256, uint256)
+        );
+        vm.prank(address(router));
+        IERC721(f.nfpm).transferFrom(address(router), user, tokenId);
+        uint256 router0 = _bal(f.key.token0);
+        uint256 router1 = _bal(f.key.token1);
+
+        AdjustRangeParams memory a;
+        a.nfpm = f.nfpm;
+        a.tokenId = tokenId;
+        a.mint = MintParams({
+            tickLower: f.tickLower - f.key.tickSpacing,
+            tickUpper: f.tickUpper + f.key.tickSpacing,
+            minLiquidity: 1,
+            deadline: block.timestamp
+        });
+        vm.recordLogs();
+        vm.prank(user);
+        IERC721(f.nfpm).safeTransferFrom(user, address(router), tokenId, abi.encodeCall(ICoreModify.adjustRange, (a)));
+        uint256 newId = _adjustedTo();
+        assertEq(IERC721(f.nfpm).ownerOf(tokenId), user, "old NFT back");
+        assertEq(IERC721(f.nfpm).ownerOf(newId), user, "new NFT to the user");
+
+        DecreaseAndSwapParams memory d;
+        d.nfpm = f.nfpm;
+        d.tokenId = newId;
+        d.decrease = DecreaseParams(type(uint128).max, 0, 0, block.timestamp);
+        vm.prank(user);
+        IERC721(f.nfpm).safeTransferFrom(user, address(router), newId, abi.encodeCall(ICoreModify.decreaseAndSwap, (d)));
+        assertEq(IERC721(f.nfpm).ownerOf(newId), user, "NFT back after the exit");
+        assertEq(_position(newId).liquidity, 0, "emptied");
+        // no swaps ran and no fees were set: all of it comes back, but for the pool's rounding on two mints and burns
+        assertApproxEqAbs(IERC20(f.key.token0).balanceOf(user), used0, 4, "token0 paid to the user");
+        assertApproxEqAbs(IERC20(f.key.token1).balanceOf(user), used1, 4, "token1 paid to the user");
+        assertEq(_bal(f.key.token0), router0, "router token0 untouched");
+        assertEq(_bal(f.key.token1), router1, "router token1 untouched");
+    }
+
+    function _adjustedTo() internal returns (uint256 newId) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].topics[0] == keccak256("AdjustRange(address,uint256,uint256,uint256,uint256,uint256)")) {
+                (newId,,,) = abi.decode(logs[i].data, (uint256, uint256, uint256, uint256));
+            }
+        }
+        assertTrue(newId != 0, "AdjustRange logged");
     }
 
     function test_conformance_poolLookup() public {

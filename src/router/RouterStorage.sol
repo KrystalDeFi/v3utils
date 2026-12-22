@@ -31,9 +31,10 @@ library RouterStorage {
         mapping(address => address) farm;
         bool locked;
         // ---- per-call flow state (always cleared before the call returns)
-        /// @dev The order's account while `executeAutomation` runs; zero otherwise.
+        /// @dev The account a flow runs for when that is not `msg.sender`: the order's account while `executeAutomation`
+        /// runs, the sender of an NFT sent to the router while its flow runs (`delivered`); zero otherwise.
         address automationAccount;
-        /// @dev keccak256(abi.encode(nfpm, tokenId)) of the automated position while `executeAutomation` runs.
+        /// @dev keccak256(abi.encode(nfpm, tokenId)) of the only position that flow may act on.
         bytes32 automationTarget;
         /// @dev keccak256(abi.encode(nfpm, from, tokenId)) of the one NFT the router may receive by safeTransferFrom.
         bytes32 expectedNft;
@@ -54,6 +55,9 @@ library RouterStorage {
         /// then clears all three. Not written under `executeAutomation`, where the router knows the target itself.
         address mintedFromNfpm;
         uint256 mintedFromTokenId;
+        /// @dev True while the router runs a flow on an NFT its owner sent it (`onERC721Received`): the position is
+        /// already in the router, so a flow neither looks for it in the account's wallet nor pulls it.
+        bool delivered;
     }
 
     function layout() internal pure returns (Layout storage l) {

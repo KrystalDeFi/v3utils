@@ -48,7 +48,13 @@ interface IRouterErrors {
     error OrderSuperseded();
 
     // ---- receiving
+    /// @dev An NFT from an unregistered NFPM, or one sent with no flow to run that no farm is bringing in.
     error UnexpectedNft();
+    /// @dev A flow run on an NFT sent to the router that did not leave it with its sender.
+    error NftNotReturned();
+    /// @dev An NFT sent to the router while it earns farming rewards: they would be credited to the router. Approve the
+    /// router and use `execute` instead.
+    error FarmingPosition();
     error UnexpectedNative();
     error NativeTransferFailed();
 
@@ -76,7 +82,7 @@ interface IRouterErrors {
     error ApproveFailed();
     /// @dev The position is staked in a farm that does not let the router unstake it.
     error FarmUnsupported();
-    /// @dev Under `executeAutomation`, flow params that name a position other than the recorded target.
+    /// @dev Under `executeAutomation`, or on an NFT sent to the router, flow params that name another position.
     error NotAutomation();
 
     // ---- flows

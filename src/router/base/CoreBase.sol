@@ -149,8 +149,9 @@ abstract contract CoreBase is IRouterErrors {
 
     // ---------------------------------------------------------------- account
 
-    /// @dev The account a flow acts for. Under `executeAutomation`, the recorded order account, and only for the
-    /// recorded target `(nfpm, tokenId)` (else `NotAutomation()`); otherwise `msg.sender`.
+    /// @dev The account a flow acts for. Under `executeAutomation`, the recorded order account, and on an NFT sent to the
+    /// router, its sender, each only for the recorded target `(nfpm, tokenId)` (else `NotAutomation()`); otherwise
+    /// `msg.sender`.
     function _account(address nfpm, uint256 tokenId) internal view returns (address) {
         RouterStorage.Layout storage s = RouterStorage.layout();
         address account = s.automationAccount;
@@ -379,11 +380,12 @@ abstract contract CoreBase is IRouterErrors {
     // ---------------------------------------------------------------- custody
 
     /// @dev Where `account` holds `tokenId`, checked before anything moves: zero when the NFT is in `account`'s wallet,
-    /// else the NFPM's farm, which must report it staked by `account` (else `NotPositionHolder()`).
+    /// else the NFPM's farm, which must report it staked by `account` (else `NotPositionHolder()`). An NFT `account` sent
+    /// to the router (`delivered`; `_account` has bound it to this position) counts as a wallet one.
     /// @dev The wallet check runs first (as in the router's holder check), so a farm that reverts never blocks a
     /// wallet holder; a staked position is held by its gauge, so the two cases never overlap.
     function _stakedIn(address nfpm, uint256 tokenId, address account) internal returns (address farm) {
-        if (IERC721(nfpm).ownerOf(tokenId) == account) return address(0);
+        if (RouterStorage.layout().delivered || IERC721(nfpm).ownerOf(tokenId) == account) return address(0);
         farm = _farm(nfpm);
         if (farm == address(0) || !_farmFlag(farm, abi.encodeCall(IFarm.isStakedBy, (nfpm, tokenId, account)))) {
             revert NotPositionHolder();
@@ -400,9 +402,11 @@ abstract contract CoreBase is IRouterErrors {
 
     /// @dev Brings the position into the router from where `_locate` found it: `transferFrom` out of the wallet (needs
     /// the owner's NFPM approval to the router), after the adapter's `beforeCustody`, or `farm.unstake` (which may
-    /// also pay the farm's reward token).
+    /// also pay the farm's reward token). An NFT sent to the router is already here: it only must not be farming.
     function _bring(address nfpm, uint256 tokenId, address account, address farm) internal {
-        if (farm == address(0)) {
+        if (RouterStorage.layout().delivered) {
+            _delegate(_adapter(nfpm), abi.encodeCall(IAdapter.checkNotFarming, (nfpm, tokenId)));
+        } else if (farm == address(0)) {
             _delegate(_adapter(nfpm), abi.encodeCall(IAdapter.beforeCustody, (nfpm, tokenId)));
             IERC721(nfpm).transferFrom(account, address(this), tokenId);
         } else {
