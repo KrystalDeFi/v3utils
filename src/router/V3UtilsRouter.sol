@@ -475,8 +475,9 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
     }
 
     /// @dev Builds the position view through the NFPM's adapter (delegatecall, as flows do) and `staticcall`s the
-    /// validator with it; a revert bubbles unchanged. `NoOrderValidator` when unset. The view carries the recorded
-    /// reference price of `(nfpm, tokenId)` (0: none) and, when `staked`, the farm's reward token.
+    /// validator with it; a revert bubbles unchanged. `NoOrderValidator` when unset, or when the target does not answer
+    /// with `IOrderValidator.validate.selector` (no code or a catch-all fallback returns nothing). The view carries
+    /// the recorded reference price of `(nfpm, tokenId)` (0: none) and, when `staked`, the farm's reward token.
     function _validate(
         address nfpm,
         uint256 tokenId,
@@ -499,6 +500,9 @@ contract V3UtilsRouter is AccessControl, Pausable, ReentrancyGuard, IERC721Recei
         (bool ok, bytes memory ret) =
             _orderValidator.staticcall(abi.encodeCall(IOrderValidator.validate, (action, actionData, order, v)));
         if (!ok) _bubble(ret);
+        if (ret.length != 32 || abi.decode(ret, (bytes4)) != IOrderValidator.validate.selector) {
+            revert NoOrderValidator();
+        }
     }
 
     /// @dev Records the pool's spot right after the rebalance that minted `minted` as that position's reference: the

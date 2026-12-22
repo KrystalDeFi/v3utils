@@ -139,7 +139,9 @@ order (each a distinct custom error):
    not used.
 4. **Lineage** (§6.3): `order.tokenId` is `tokenId` or an ancestor of it on `account`'s chain.
 5. **Supersede** (§6.4): the order is not older than the newest order of its type already run on this chain.
-6. Build the position view (§6.6) and `staticcall` `orderValidator.validate(...)`; any revert bubbles.
+6. Build the position view (§6.6) and `staticcall` `orderValidator.validate(...)`; any revert bubbles, and an answer
+   other than `validate.selector` reverts `NoOrderValidator` (a target with no code or a catch-all fallback
+   returns nothing, which must not read as a pass).
 7. Record the automation account/target (as today), delegatecall the flow.
 8. After the flow: write supersede state, mark one-shot used, write lineage if the flow minted a position (§6.3),
    emit `OrderExecuted(account, digest, nfpm, tokenId, action)`.
@@ -220,7 +222,8 @@ invalidated; the one-shot running no longer ends it.
 
 ### 6.5 OrderValidator (params)
 
-Stateless contract, `validate(uint8 action, bytes actionData, bytes order, PositionView v) external view`. It
+Stateless contract, `validate(uint8 action, bytes actionData, bytes order, PositionView v) external view returns
+(bytes4)`, answering its own selector when the action is inside the order. It
 decodes `actionData` per action (the same param structs the flows take) and the order, and reverts with a specific
 error on mismatch. One constructor-immutable tunable (redeploy to change, before lock): `maxPlatformFeeX64`, the cap
 on the unsigned platform fees (protocol/liquidity and the non-gas part of performance). Deploy value 0.1%, twice

@@ -35,12 +35,14 @@ contract MockOrderValidator {
     function validate(uint8 action, bytes calldata actionData, bytes calldata order, PositionView calldata v)
         external
         view
+        returns (bytes4)
     {
         if (reject) revert Rejected(rejectCode);
-        if (!armed) return;
+        if (!armed) return this.validate.selector;
         if (action != expAction) revert Mismatch("action");
         if (keccak256(actionData) != expActionDataHash) revert Mismatch("actionData");
         if (keccak256(order) != expOrderHash) revert Mismatch("order");
         if (keccak256(abi.encode(v)) != expViewHash) revert Mismatch("view");
+        return this.validate.selector;
     }
 }

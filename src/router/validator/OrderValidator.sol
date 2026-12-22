@@ -32,6 +32,7 @@ contract OrderValidator is IOrderValidator {
         external
         view
         override
+        returns (bytes4)
     {
         OrderV6 memory o = abi.decode(order, (OrderV6));
         uint8 t = o.orderType;
@@ -48,6 +49,7 @@ contract OrderValidator is IOrderValidator {
         } else {
             revert ActionNotAllowed();
         }
+        return IOrderValidator.validate.selector;
     }
 
     function _rebalance(AdjustRangeParams memory p, OrderV6 memory o, PositionView calldata v) private view {

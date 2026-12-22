@@ -1053,6 +1053,28 @@ contract RouterTest is Test, OrderV6Builder {
         _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
     }
 
+    /// A target that answers `validate` with anything but its selector is not a validator: another value, code that
+    /// returns nothing, or no code at all.
+    function test_auto_silentValidator_reverts() public {
+        _readyAuto();
+        vm.mockCall(
+            address(validator),
+            abi.encodeWithSelector(MockOrderValidator.validate.selector),
+            abi.encode(bytes4(0xdeadbeef))
+        );
+        vm.expectRevert(IRouterErrors.NoOrderValidator.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+        vm.clearMockedCalls();
+
+        vm.etch(address(validator), hex"00"); // STOP: every call succeeds and returns nothing
+        vm.expectRevert(IRouterErrors.NoOrderValidator.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+
+        vm.etch(address(validator), "");
+        vm.expectRevert(IRouterErrors.NoOrderValidator.selector);
+        _auto(alice, AutoAction.AUTO_ADJUST, aOrder, aSig);
+    }
+
     function test_auto_validatorRevertBubbles() public {
         _readyAuto();
         validator.setReject(true, 9);

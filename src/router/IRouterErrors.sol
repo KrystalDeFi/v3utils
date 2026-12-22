@@ -38,7 +38,8 @@ interface IRouterErrors {
     error InvalidNonce();
     /// @dev A one-shot order (non-recurring rebalance, auto-exit, range order) that already ran.
     error OrderUsed();
-    /// @dev `executeAutomation` with no `OrderValidator` set.
+    /// @dev `executeAutomation` with no `OrderValidator` set, or with one that does not answer `validate` with its
+    /// selector.
     error NoOrderValidator();
     /// @dev The order was signed on a position that is not the target or one of its ancestors on the account's chain.
     error NotInLineage();

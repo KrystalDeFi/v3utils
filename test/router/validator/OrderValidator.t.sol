@@ -136,6 +136,12 @@ contract OrderValidatorTest is OrderV6Builder {
         _run(AutoAction.AUTO_ADJUST, abi.encode(_adjust()), _rebalance(), _pv());
     }
 
+    /// The router treats any other answer as no validator.
+    function test_validate_answersSelector() public view {
+        bytes4 magic = v.validate(uint8(AutoAction.AUTO_ADJUST), abi.encode(_adjust()), abi.encode(_rebalance()), _pv());
+        assertEq(magic, IOrderValidator.validate.selector);
+    }
+
     function test_rebalance_lteActionMatches_passes() public view {
         OrderV6 memory o = _rebalance();
         // gte action no longer matches (width 2400); lte (600+600) does
