@@ -45,6 +45,7 @@
       "swapRouter": "0xeC04bAb6F0Fa7068a2eCD17EC70AA99b09e814b8",
       "weth": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
       "aeroRewardToken": "0x9e148C5716b5aAdCFD3B71cEAE9EE7a9e22C29E2",
+      "ramsesVoter": "0x30032D41868906f0376eC4D87B3D3Ac4064e7A97",
       "verifier": "blockscout",
       "verifierUrl": "https://robinhoodchain.blockscout.com/api/",
       "nfpms": {
@@ -102,6 +103,7 @@
       "swapRouter": "0xbb3E4dFFcfa7079d0720BaB5792FF464259A4637",
       "weth": "0xbA876237B0F021A6c6D852d6c26E107997cC5E81",
       "aeroRewardToken": "0x9e148C5716b5aAdCFD3B71cEAE9EE7a9e22C29E2",
+      "ramsesVoter": "0x136d9D100A7e0363fd521b483F5FaE2B94d8fA09",
       "verifier": "custom",
       "verifierUrl": "https://elysium.kinetiq.xyz/explorer/api",
       "nfpms": {
