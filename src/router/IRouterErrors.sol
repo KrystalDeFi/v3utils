@@ -27,9 +27,24 @@ interface IRouterErrors {
 
     // ---- orders
     error WrongChainId();
+    /// @dev The order was signed for another account than the one it is run for.
+    error WrongAccount();
     error WrongPositionManager();
     error InvalidSignature();
     error OrderCancelled();
+    /// @dev `expiration` is set and has passed.
+    error OrderExpired();
+    /// @dev The order's nonce is below the account's `minNonce`, or `invalidateNonces` does not raise it.
+    error InvalidNonce();
+    /// @dev A one-shot order (non-recurring rebalance, auto-exit, range order) that already ran.
+    error OrderUsed();
+    /// @dev `executeAutomation` with no `OrderValidator` set.
+    error NoOrderValidator();
+    /// @dev The order was signed on a position that is not the target or one of its ancestors on the account's chain.
+    error NotInLineage();
+    error TokenIdTooLarge();
+    /// @dev A newer order of the same type already ran on this position chain.
+    error OrderSuperseded();
 
     // ---- receiving
     error UnexpectedNft();
@@ -74,6 +89,13 @@ interface IRouterErrors {
     error MissingSwapData();
     /// @dev A compound of a staked position whose farm cannot compound its rewards (e.g. xAERO off Base).
     error CompoundDisabled();
+
+    // ---- automation
+    /// @dev An automated rebalance of a position that was already rebalanced into a linked child: linking a second
+    /// child would fork the chain.
+    error AlreadyRebalanced();
+    /// @dev A recurring rebalance that ran less than its `timeBuffer` (at most 12 h) after the chain's last run.
+    error TooSoon();
 
     // ---- farms
     /// @dev No pool for the key, or the pool's gauge is not one of the farm's gauge factory for this NFPM.

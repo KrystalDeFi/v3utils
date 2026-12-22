@@ -10,27 +10,27 @@ import {AlgebraV1Adapter} from "../../src/router/adapters/AlgebraV1Adapter.sol";
 import {AerodromeAdapter} from "../../src/router/adapters/AerodromeAdapter.sol";
 import {RamsesV3Adapter} from "../../src/router/adapters/RamsesV3Adapter.sol";
 import {AlgebraIntegralAdapter} from "../../src/router/adapters/AlgebraIntegralAdapter.sol";
+import {OrderValidator} from "../../src/router/validator/OrderValidator.sol";
 import {AeroGaugeFarm} from "../../src/router/farms/AeroGaugeFarm.sol";
 import {ICoreMint} from "../../src/router/interfaces/ICoreMint.sol";
 import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
 import {IAdapter} from "../../src/router/interfaces/IAdapter.sol";
 import {IFarm} from "../../src/router/interfaces/IFarm.sol";
+import {IOrderValidator} from "../../src/router/interfaces/IOrderValidator.sol";
 
 /// @notice Guards that need no fork: module selectors never shadow the router's own, and every deployed piece fits
 /// the contract size limit.
 contract SelectorsTest is Test {
     uint256 internal constant MAX_SIZE = 24_576;
 
-    /// @dev The router's external selectors, listed by hand from its ABI (44 entries, as `forge inspect V3UtilsRouter methodIdentifiers` lists them).
+    /// @dev The router's external selectors, listed by hand from its ABI (52 entries, as `forge inspect V3UtilsRouter methodIdentifiers` lists them).
     function _routerSelectors() internal pure returns (bytes4[] memory s) {
-        s = new bytes4[](44);
+        s = new bytes4[](52);
         uint256 i;
         s[i++] = V3UtilsRouter.execute.selector;
         s[i++] = V3UtilsRouter.executeAutomation.selector;
         s[i++] = V3UtilsRouter.initialize.selector;
-        s[i++] = V3UtilsRouter.hashOrder.selector;
         s[i++] = V3UtilsRouter.cancelOrder.selector;
-        s[i++] = V3UtilsRouter.isOrderCancelled.selector;
         s[i++] = V3UtilsRouter.setModule.selector;
         s[i++] = V3UtilsRouter.setAdapter.selector;
         s[i++] = V3UtilsRouter.setFarm.selector;
@@ -57,6 +57,17 @@ contract SelectorsTest is Test {
         s[i++] = V3UtilsRouter.nativeMode.selector;
         s[i++] = V3UtilsRouter.nativeScale.selector;
         s[i++] = V3UtilsRouter.onERC721Received.selector;
+        s[i++] = V3UtilsRouter.setOrderValidator.selector;
+        s[i++] = bytes4(keccak256("MAX_TIME_BUFFER()"));
+        s[i++] = V3UtilsRouter.lastRunAt.selector;
+        // inherited from OrderAuth: not reachable as a member of the router type
+        s[i++] = bytes4(keccak256("hashOrder(bytes)"));
+        s[i++] = bytes4(keccak256("isOrderCancelled(address,bytes32)"));
+        s[i++] = bytes4(keccak256("isOrderUsed(address,bytes32)"));
+        s[i++] = bytes4(keccak256("minNonce(address)"));
+        s[i++] = bytes4(keccak256("invalidateNonces(uint256)"));
+        s[i++] = bytes4(keccak256("orderValidator()"));
+        s[i++] = bytes4(keccak256("lineage(address,address,uint256)"));
         s[i++] = bytes4(keccak256("DOMAIN_SEPARATOR()"));
         s[i++] = bytes4(keccak256("ADMIN_ROLE()"));
         s[i++] = bytes4(keccak256("OPERATOR_ROLE()"));
@@ -73,7 +84,7 @@ contract SelectorsTest is Test {
     }
 
     function _moduleSelectors() internal pure returns (bytes4[] memory s) {
-        s = new bytes4[](6 + 6 + 11);
+        s = new bytes4[](6 + 7 + 11);
         uint256 i;
         // ICoreMint / ICoreModify: the registered flows
         s[i++] = ICoreMint.swapAndMint.selector;
@@ -85,6 +96,7 @@ contract SelectorsTest is Test {
         // IAdapter
         s[i++] = IAdapter.position.selector;
         s[i++] = IAdapter.pool.selector;
+        s[i++] = IAdapter.poolState.selector;
         s[i++] = IAdapter.mint.selector;
         s[i++] = IAdapter.increase.selector;
         s[i++] = IAdapter.decrease.selector;
@@ -114,6 +126,22 @@ contract SelectorsTest is Test {
         }
     }
 
+    /// @dev The router's ABI copies of the validator errors match the originals.
+    function test_routerAbiCarriesValidatorErrors() public pure {
+        assertEq(V3UtilsRouter.ActionNotAllowed.selector, IOrderValidator.ActionNotAllowed.selector);
+        assertEq(V3UtilsRouter.WrongTarget.selector, IOrderValidator.WrongTarget.selector);
+        assertEq(V3UtilsRouter.EmptyPosition.selector, IOrderValidator.EmptyPosition.selector);
+        assertEq(V3UtilsRouter.FeeAboveSigned.selector, IOrderValidator.FeeAboveSigned.selector);
+        assertEq(V3UtilsRouter.CompoundFeesMismatch.selector, IOrderValidator.CompoundFeesMismatch.selector);
+        assertEq(V3UtilsRouter.WrongSwapToken.selector, IOrderValidator.WrongSwapToken.selector);
+        assertEq(V3UtilsRouter.WrongDestToken.selector, IOrderValidator.WrongDestToken.selector);
+        assertEq(V3UtilsRouter.NotFullExit.selector, IOrderValidator.NotFullExit.selector);
+        assertEq(V3UtilsRouter.SwapsNotAllowed.selector, IOrderValidator.SwapsNotAllowed.selector);
+        assertEq(V3UtilsRouter.RangeMismatch.selector, IOrderValidator.RangeMismatch.selector);
+        assertEq(V3UtilsRouter.ConditionNotMet.selector, IOrderValidator.ConditionNotMet.selector);
+        assertEq(V3UtilsRouter.NoReferencePrice.selector, IOrderValidator.NoReferencePrice.selector);
+    }
+
     /// @dev Measured on deployed code (immutables included), which is what the 24,576-byte limit applies to; the
     /// default profile may not read `out/`, so `out/*.json` is not used here. `linkReferences` is checked with
     /// `jq '.bytecode.linkReferences' out/<C>.sol/<C>.json` (all `{}`).
@@ -124,8 +152,9 @@ contract SelectorsTest is Test {
         _assertSize("UniV3Adapter", address(new UniV3Adapter()).code.length);
         _assertSize("AlgebraV1Adapter", address(new AlgebraV1Adapter()).code.length);
         _assertSize("AerodromeAdapter", address(new AerodromeAdapter()).code.length);
-        _assertSize("RamsesV3Adapter", address(new RamsesV3Adapter()).code.length);
+        _assertSize("RamsesV3Adapter", address(new RamsesV3Adapter(address(0))).code.length);
         _assertSize("AlgebraIntegralAdapter", address(new AlgebraIntegralAdapter()).code.length);
+        _assertSize("OrderValidator", address(new OrderValidator(18446744073709551)).code.length);
         _assertSize("AeroGaugeFarm", address(new AeroGaugeFarm(address(0x1), address(0x2), true)).code.length);
     }
 

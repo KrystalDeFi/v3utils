@@ -9,6 +9,7 @@ solc = "0.8.15"
 fs_permissions = [
     { access = "read", path = "./script/config" },
     { access = "read-write", path = "./broadcast/v3router-safe" },
+    { access = "read", path = "./test/router/fixtures" },
 ]
 
 # V3UtilsRouter deploys (`make *-v3router`). bytecode_hash = "none" keeps the source/settings hash out of the bytecode,

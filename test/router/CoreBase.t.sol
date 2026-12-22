@@ -11,10 +11,13 @@ import {
     InputTokenParams,
     SwapParams,
     AdjustRangeParams,
-    MintParams
+    MintParams,
+    Position
 } from "../../src/router/RouterTypes.sol";
-import {StructHash} from "../../src/StructHash.sol";
-import {CoreHarness, MockGauge, MockCustodyFarm} from "./mocks/CoreHarness.sol";
+import {OrderV6} from "../../src/router/order/OrderV6.sol";
+import {OrderV6Builder} from "./order/OrderV6Builder.sol";
+import {MockOrderValidator} from "./mocks/MockOrderValidator.sol";
+import {CoreHarness, MockGauge, MockCustodyFarm, MockCustodyAdapter} from "./mocks/CoreHarness.sol";
 import {MockSwapRouter} from "./mocks/MockSwapRouter.sol";
 import {
     MockToken,
@@ -23,9 +26,9 @@ import {
     MockWETH,
     MockEnshrinedNative
 } from "./mocks/MockERC20.sol";
-import {MockERC721} from "./mocks/MockModule.sol";
+import {MockERC721, MockModule} from "./mocks/MockModule.sol";
 
-contract CoreBaseTest is Test {
+contract CoreBaseTest is Test, OrderV6Builder {
     event Swap(address indexed tokenIn, address indexed tokenOut, uint256 amountIn, uint256 amountOut);
     event TakeFees(
         address indexed nfpm, uint256 indexed tokenId, address indexed userAddress, IRouterErrors.TakeFeesEventData data
@@ -90,6 +93,7 @@ contract CoreBaseTest is Test {
             r.setModule(sels[i], address(harness));
         }
         r.setAutoSelector(uint8(AutoAction.AUTO_ADJUST), CoreHarness.adjustRange.selector);
+        r.setOrderValidator(address(new MockOrderValidator()));
         vm.stopPrank();
     }
 
@@ -730,6 +734,21 @@ contract CoreBaseTest is Test {
         assertEq(address(arc).balance, scale - 1, "dust never released");
     }
 
+    /// ENSHRINED, `weth` tracked but not native: router dust (anyone can leave some) must not cost the call a unit.
+    /// The call's `weth` moves in whole units, so `weth` starts at the floor and an exact full `amountIn` still fits.
+    function test_enshrined_wethOnlyFlow_dustCostsNothing() public {
+        MockEnshrinedNative usdc = new MockEnshrinedNative(6);
+        V3UtilsRouter arc = _deployRouter(address(usdc), 1);
+        vm.deal(address(arc), 1);
+        vm.deal(alice, 100e6 * 1e12);
+        vm.prank(alice);
+        usdc.approve(address(arc), type(uint256).max);
+        SwapParams memory s = _step(address(usdc), 100e6, address(tokenB), 0, 1);
+        _flow(arc, alice, 0, _addrs(address(usdc), address(tokenB)), _inputs(address(usdc), 100e6), _swaps(s));
+        assertEq(usdc.balanceOf(address(arc)), 0, "no USDC left on the router");
+        assertEq(address(arc).balance, 1, "dust unchanged");
+    }
+
     /// A registered NFPM answers ERC20 `approve`, so it can never be a ledger token (and so never a swap leg).
     function test_open_rejectsRegisteredNfpm() public {
         MockERC721 nfpm = new MockERC721();
@@ -803,12 +822,20 @@ contract CoreBaseTest is Test {
 
     // ------------------------------------------------------------------ custody
 
+    event BeforeCustody(address nfpm, uint256 tokenId, address holder);
+
+    /// A wallet position is taken after the adapter's `beforeCustody`, which still sees it in the wallet.
     function test_take_wallet_and_notHolder() public {
         MockERC721 nfpm = new MockERC721();
         nfpm.mint(alice, 1);
         vm.prank(alice);
         nfpm.setApprovalForAll(address(router), true);
+        address adapter = address(new MockCustodyAdapter());
+        vm.prank(admin);
+        router.setAdapter(address(nfpm), adapter);
 
+        vm.expectEmit(address(router));
+        emit BeforeCustody(address(nfpm), 1, alice);
         vm.prank(alice);
         bytes memory ret = router.execute(abi.encodeCall(CoreHarness.takeAndPutBack, (address(nfpm), 1)));
         (bool staked, address heldBy) = abi.decode(ret, (bool, address));
@@ -877,8 +904,13 @@ contract CoreBaseTest is Test {
     function test_account_userAndAutomation() public {
         MockERC721 nfpm = new MockERC721();
         nfpm.mint(alice, 5);
-        vm.prank(admin);
-        router.setAdapter(address(nfpm), address(harness));
+        address adapterStub = address(new MockModule()); // reports an empty position view (of token 5)
+        vm.startPrank(admin);
+        router.setAdapter(address(nfpm), adapterStub);
+        router.setModule(MockModule.setView.selector, adapterStub);
+        vm.stopPrank();
+        Position memory empty;
+        router.execute(abi.encodeCall(MockModule.setView, (empty, 0, 0, 0, 5)));
 
         AdjustRangeParams memory p;
         p.nfpm = address(nfpm);
@@ -890,14 +922,7 @@ contract CoreBaseTest is Test {
         assertEq(abi.decode(ret, (address)), bob);
 
         // automation: the recorded account, only for the recorded target
-        StructHash.Order memory o;
-        o.chainId = int64(int256(block.chainid));
-        o.nfpmAddress = address(nfpm);
-        o.tokenId = 5;
-        o.orderType = "ORDER_TYPE_REBALANCE";
-        bytes memory order = abi.encode(o);
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(aliceKey, router.hashOrder(order));
-        bytes memory sig = abi.encodePacked(r, s, v);
+        (bytes memory order, bytes memory sig) = _signV6(router, aliceKey, _rebalanceOrder(address(nfpm), 5, true));
 
         vm.prank(operator);
         ret =

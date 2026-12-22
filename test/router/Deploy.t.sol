@@ -5,6 +5,7 @@ import {V3UtilsRouterScript} from "../../script/V3UtilsRouter.s.sol";
 import {V3UtilsRouterConfig as Config} from "../../script/V3UtilsRouterConfig.sol";
 import {V3UtilsRouter} from "../../src/router/V3UtilsRouter.sol";
 import {AeroGaugeFarm} from "../../src/router/farms/AeroGaugeFarm.sol";
+import {OrderValidator} from "../../src/router/validator/OrderValidator.sol";
 import {ICoreMint} from "../../src/router/interfaces/ICoreMint.sol";
 import {ICoreModify} from "../../src/router/interfaces/ICoreModify.sol";
 import {IRouterErrors} from "../../src/router/IRouterErrors.sol";
@@ -33,6 +34,7 @@ contract ScriptHarness is V3UtilsRouterScript {
         override_.aeroGaugeFactory = c.aeroGaugeFactory;
         override_.aeroRewardToken = c.aeroRewardToken;
         override_.aeroCompound = c.aeroCompound;
+        override_.ramsesVoter = c.ramsesVoter;
         override_.verifier = c.verifier;
     }
 
@@ -125,6 +127,10 @@ contract DeployTest is RouterTestBase {
         assertEq(r.autoSelector(uint8(AutoAction.AUTO_COMPOUND)), ICoreModify.compound.selector, "AUTO_COMPOUND");
         assertEq(r.autoSelector(uint8(AutoAction.AUTO_HARVEST)), ICoreModify.harvest.selector, "AUTO_HARVEST");
         assertEq(r.autoSelector(4), bytes4(0), "nothing else mapped");
+
+        assertGt(d.orderValidator.code.length, 0, "validator deployed");
+        assertEq(r.orderValidator(), d.orderValidator, "validator wired");
+        assertEq(OrderValidator(d.orderValidator).maxPlatformFeeX64(), 18446744073709551);
 
         address uni = r.adapter(UNI_NFPM);
         assertGt(uni.code.length, 0, "Uniswap v3");
@@ -247,6 +253,13 @@ contract DeployTest is RouterTestBase {
         vm.stopPrank();
         vm.expectRevert(bytes("an NFPM has the wrong farm"));
         script.checkChain(BASE, deployer);
+
+        vm.startPrank(SAFE);
+        r.setFarm(AERO_NFPM, script.predict(BASE, deployer).farm);
+        r.setOrderValidator(address(0));
+        vm.stopPrank();
+        vm.expectRevert(bytes("the order validator differs"));
+        script.checkChain(BASE, deployer);
     }
 
     function test_preflight_refusesABadConfig() public {
@@ -269,6 +282,10 @@ contract DeployTest is RouterTestBase {
         c = _baseConfig();
         c.weth = makeAddr("dpNoWeth");
         _expectRefused(c, "weth has no code");
+
+        c = _baseConfig();
+        c.ramsesVoter = makeAddr("dpNoVoter");
+        _expectRefused(c, "Ramses voter has no code");
     }
 
     function test_preflight_refusesTheWrongChain_andUnknownOnes() public {

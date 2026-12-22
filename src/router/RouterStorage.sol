@@ -2,8 +2,8 @@
 pragma solidity ^0.8.0;
 
 /// @notice Router state shared with the modules, adapters and farms it delegatecalls, in one ERC-7201 slot.
-/// @dev Append-only: never reorder, retype or remove a field. Router-own state (roles, pause, reentrancy, cancelled
-/// orders) lives in the router's regular storage and is never written by delegatecalled code.
+/// @dev Append-only: never reorder, retype or remove a field. Router-own state (roles, pause, reentrancy, cancelled and
+/// used orders, minNonce, the order validator, position lineage and supersede state) lives in the router's regular storage and is never written by delegatecalled code.
 library RouterStorage {
     /// @dev `nativeMode` values.
     uint8 internal constant NATIVE_WRAPPED = 0;
@@ -40,6 +40,20 @@ library RouterStorage {
         // ---- registries (appended)
         /// @dev `executeAutomation`'s action -> flow selector, keyed by `uint8(AutoAction)`; zero means unmapped.
         mapping(uint8 => bytes4) autoSelector;
+        // ---- per-call flow state (appended)
+        /// @dev The tokenId an `adjustRange` flow minted (under `executeAutomation` or `execute`); the router reads it,
+        /// then clears it.
+        uint256 mintedTokenId;
+        /// @dev The pool's sqrtPriceX96 right after the rebalance that minted a position, by
+        /// `keccak256(abi.encode(nfpm, mintedTokenId))`; 0 = no record. Written by the router after an automated
+        /// rebalance (recurring or one-shot) and after a user's own `execute(adjustRange)` that it links into the
+        /// caller's chain.
+        mapping(bytes32 => uint160) refSqrtPriceX96;
+        /// @dev The position a user's own `adjustRange` (under `execute`) replaced: `mintedTokenId` came from
+        /// `(mintedFromNfpm, mintedFromTokenId)`. The router links the minted position into the caller's chain of it,
+        /// then clears all three. Not written under `executeAutomation`, where the router knows the target itself.
+        address mintedFromNfpm;
+        uint256 mintedFromTokenId;
     }
 
     function layout() internal pure returns (Layout storage l) {

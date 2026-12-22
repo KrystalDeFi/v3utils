@@ -9,6 +9,7 @@ import {FeeType, InputTokenParams, SwapParams} from "../RouterTypes.sol";
 import {RouterStorage} from "../RouterStorage.sol";
 import {IRouterErrors} from "../IRouterErrors.sol";
 import {IFarm} from "../interfaces/IFarm.sol";
+import {IAdapter} from "../interfaces/IAdapter.sol";
 import {NativeCurrency} from "./NativeCurrency.sol";
 
 /// @notice Shared building blocks of every core module: the per-call balance ledger, input pulling, fees, the swap
@@ -49,9 +50,12 @@ abstract contract CoreBase is IRouterErrors {
     /// reverts `InvalidToken()`: it answers the ERC20 `approve` selector, so a swap must never be able to approve one.
     ///
     /// Each start is the balance net of what `msg.value` already added: native starts at `balance - msg.value`. On an
-    /// ENSHRINED chain `weth` is a view of that same native balance, so it starts at the pre-existing native rounded
-    /// UP to `weth` units: `ceil((balance - msg.value) / nativeScale)`. Then `held(weth) * nativeScale` never exceeds
-    /// the call's own native, so not even sub-unit dust of the router's balance can be released through `weth`.
+    /// ENSHRINED chain `weth` is a view of that same native balance. When native is tracked too, `weth` starts at the
+    /// pre-existing native rounded UP to `weth` units: `ceil((balance - msg.value) / nativeScale)`, so `held(weth) *
+    /// nativeScale` never exceeds the call's own native and not even sub-unit dust of the router's balance can be
+    /// released through `weth` (the unit lost to the rounding comes back as native). Without native, the call's
+    /// native only moves as whole `weth` units, so `weth` starts rounded down: router dust (anyone can leave some)
+    /// would otherwise cost the call a unit.
     function _open(address[] memory candidates) internal view returns (Ledger memory l) {
         RouterStorage.Layout storage s = RouterStorage.layout();
         uint256 n = candidates.length;
@@ -79,6 +83,10 @@ abstract contract CoreBase is IRouterErrors {
         address weth = s.weth;
         bool enshrined = s.nativeMode == RouterStorage.NATIVE_ENSHRINED;
         uint256 preexistingNative = address(this).balance - msg.value;
+        bool nativeTracked;
+        for (uint256 i; i < count; i++) {
+            if (unique[i] == address(0)) nativeTracked = true;
+        }
         l.tokens = new address[](count);
         l.start = new uint256[](count);
         for (uint256 i; i < count; i++) {
@@ -88,7 +96,7 @@ abstract contract CoreBase is IRouterErrors {
                 l.start[i] = preexistingNative;
             } else if (enshrined && t == weth) {
                 uint256 scale = s.nativeScale;
-                l.start[i] = (preexistingNative + scale - 1) / scale;
+                l.start[i] = nativeTracked ? (preexistingNative + scale - 1) / scale : preexistingNative / scale;
             } else {
                 l.start[i] = _balanceOf(t);
             }
@@ -218,9 +226,10 @@ abstract contract CoreBase is IRouterErrors {
         if (feeX64 > RouterStorage.layout().maxFeeX64[uint8(t)]) revert TooMuchFee();
     }
 
-    /// @dev Takes PERFORMANCE_FEE (`feeX64`) on `amount` of a farm's `reward` the call received, tagged with the
-    /// position, and returns the fee. The cap is checked even when `amount` is 0, so an over-cap fee reverts
-    /// `TooMuchFee()` whether or not rewards accrued; nothing is transferred or emitted for a zero amount.
+    /// @dev Takes PERFORMANCE_FEE (`performanceFeeX64`), then GAS_FEE (`gasFeeX64`), each on `amount` of a farm's
+    /// `reward` the call received, tagged with the position, and returns the two fees summed. The caps are checked even
+    /// when `amount` is 0, so an over-cap fee reverts `TooMuchFee()` whether or not rewards accrued; nothing is
+    /// transferred or emitted for a zero amount or a zero fee.
     function _chargeReward(
         Ledger memory l,
         address nfpm,
@@ -228,15 +237,18 @@ abstract contract CoreBase is IRouterErrors {
         address account,
         address reward,
         uint256 amount,
-        uint64 feeX64
+        uint64 performanceFeeX64,
+        uint64 gasFeeX64
     ) internal returns (uint256 fee) {
-        _checkFeeCap(feeX64, FeeType.PERFORMANCE_FEE);
+        _checkFeeCap(performanceFeeX64, FeeType.PERFORMANCE_FEE);
+        _checkFeeCap(gasFeeX64, FeeType.GAS_FEE);
         if (amount == 0) return 0;
         address[] memory tokens = new address[](1);
         uint256[] memory amounts = new uint256[](1);
         tokens[0] = reward;
         amounts[0] = amount;
-        fee = _takeFees(l, nfpm, tokenId, account, tokens, amounts, feeX64, FeeType.PERFORMANCE_FEE)[0];
+        fee = _takeFees(l, nfpm, tokenId, account, tokens, amounts, performanceFeeX64, FeeType.PERFORMANCE_FEE)[0]
+            + _takeFees(l, nfpm, tokenId, account, tokens, amounts, gasFeeX64, FeeType.GAS_FEE)[0];
     }
 
     /// @dev Emits `TakeFees` for a `_chargeFees` payload; nothing for an empty one (`feeX64 == 0`).
@@ -387,19 +399,25 @@ abstract contract CoreBase is IRouterErrors {
     }
 
     /// @dev Brings the position into the router from where `_locate` found it: `transferFrom` out of the wallet (needs
-    /// the owner's NFPM approval to the router) or `farm.unstake` (which may also pay the farm's reward token).
+    /// the owner's NFPM approval to the router), after the adapter's `beforeCustody`, or `farm.unstake` (which may
+    /// also pay the farm's reward token).
     function _bring(address nfpm, uint256 tokenId, address account, address farm) internal {
-        if (farm == address(0)) IERC721(nfpm).transferFrom(account, address(this), tokenId);
-        else _delegate(farm, abi.encodeCall(IFarm.unstake, (nfpm, tokenId, account)));
+        if (farm == address(0)) {
+            _delegate(_adapter(nfpm), abi.encodeCall(IAdapter.beforeCustody, (nfpm, tokenId)));
+            IERC721(nfpm).transferFrom(account, address(this), tokenId);
+        } else {
+            _delegate(farm, abi.encodeCall(IFarm.unstake, (nfpm, tokenId, account)));
+        }
     }
 
     /// @dev `_bring`, and when it unstakes, takes PERFORMANCE_FEE (`feeX64`) on the `reward` the unstake paid the call
-    /// (its ledger delta across `_bring`; Aero's `withdrawFrom` pays the stake's emissions to the router when the
-    /// account granted `approveForClaim`), via `_chargeReward`. The fee cap is checked on every call, wallet positions
-    /// included, so an over-cap `feeX64` always reverts `TooMuchFee()`. Without `approveForClaim` the gauge pays the
-    /// emissions straight to the account, so there is nothing here to charge. When `reward` is also a pool token, the
-    /// net emissions stay in the flow as that pool token (swapped, added or withdrawn with the rest) rather than being
-    /// paid out on their own, except in an `adjustRange` without `compoundFees`, which pays them out first.
+    /// (its ledger delta across `_bring`, returned as `paid`; Aero's `withdrawFrom` pays the stake's emissions to the
+    /// router when the account granted `approveForClaim`), via `_chargeReward`. The fee cap is checked on every call,
+    /// wallet positions included, so an over-cap `feeX64` always reverts `TooMuchFee()`. Without `approveForClaim` the
+    /// gauge pays the emissions straight to the account, so there is nothing here to charge. When `reward` is also a
+    /// pool token, the net emissions stay in the flow as that pool token (swapped, added or withdrawn with the rest)
+    /// rather than being paid out on their own, except in an `adjustRange` without `compoundFees`, which pays them out
+    /// first.
     function _bringCharged(
         Ledger memory l,
         address nfpm,
@@ -408,12 +426,16 @@ abstract contract CoreBase is IRouterErrors {
         address farm,
         address reward,
         uint64 feeX64
-    ) internal {
+    ) internal returns (uint256 paid) {
         _checkFeeCap(feeX64, FeeType.PERFORMANCE_FEE);
-        if (farm == address(0)) return _bring(nfpm, tokenId, account, farm);
+        if (farm == address(0)) {
+            _bring(nfpm, tokenId, account, farm);
+            return 0;
+        }
         uint256 before = _held(l, reward);
         _bring(nfpm, tokenId, account, farm);
-        _chargeReward(l, nfpm, tokenId, account, reward, _held(l, reward) - before, feeX64);
+        paid = _held(l, reward) - before;
+        _chargeReward(l, nfpm, tokenId, account, reward, paid, feeX64, 0);
     }
 
     /// @dev `_locate` then `_bring`; returns whether the position was staked.
@@ -436,16 +458,22 @@ abstract contract CoreBase is IRouterErrors {
     }
 
     /// @dev Returns the router-held position where `_take` found it: restaked for `account` through the farm when
-    /// `staked` (`FarmUnsupported()` if the NFPM has no farm; the farm checks its pool is still live), else to
-    /// `account`'s wallet.
+    /// `staked` (`FarmUnsupported()` if the NFPM has no farm), else to `account`'s wallet. A farm whose gauge was
+    /// killed (`GaugeNotLive()`) takes no stake, so the position goes to the wallet rather than blocking every flow
+    /// on it; any other stake failure reverts.
     function _putBack(address nfpm, uint256 tokenId, address account, bool staked) internal {
         if (staked) {
             address farm = _farm(nfpm);
             if (farm == address(0)) revert FarmUnsupported();
-            _delegate(farm, abi.encodeCall(IFarm.stake, (nfpm, tokenId, account)));
-        } else {
-            IERC721(nfpm).transferFrom(address(this), account, tokenId);
+            (bool ok, bytes memory ret) = farm.delegatecall(abi.encodeCall(IFarm.stake, (nfpm, tokenId, account)));
+            if (ok) return;
+            if (ret.length != 4 || bytes4(ret) != GaugeNotLive.selector) {
+                assembly {
+                    revert(add(ret, 32), mload(ret))
+                }
+            }
         }
+        IERC721(nfpm).transferFrom(address(this), account, tokenId);
     }
 
     // ---------------------------------------------------------------- private helpers

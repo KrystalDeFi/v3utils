@@ -15,6 +15,12 @@ interface IAdapter {
     /// @notice The pool `key` resolves to on `nfpm`'s factory.
     function pool(address nfpm, PoolKey calldata key) external payable returns (address);
 
+    /// @notice The current `(sqrtPriceX96, tick, tickSpacing)` of the pool `key` resolves to.
+    function poolState(address nfpm, PoolKey calldata key)
+        external
+        payable
+        returns (uint160 sqrtPriceX96, int24 tick, int24 tickSpacing);
+
     function mint(
         address nfpm,
         PoolKey calldata key,
@@ -40,6 +46,10 @@ interface IAdapter {
         uint256 amount1Min,
         uint256 deadline
     ) external payable returns (uint256 amount0, uint256 amount1);
+
+    /// @notice Settles what the protocol would pay the NFT's owner on the next liquidity change, while `tokenId` is
+    /// still in the account's wallet: called just before the router takes it, so that payment is not the router's.
+    function beforeCustody(address nfpm, uint256 tokenId) external payable;
 
     /// @notice Collects everything owed to the position (principal and fees) to the router.
     function collect(address nfpm, uint256 tokenId) external payable returns (uint256 amount0, uint256 amount1);

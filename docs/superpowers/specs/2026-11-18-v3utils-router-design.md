@@ -299,9 +299,21 @@ All flows follow the pipeline in §6.6. Every flow except mint uses take, act, p
 | `swapAndIncrease` | increase | in place through the farm if `canIncreaseStaked`, otherwise between unstake and restake |
 | `decreaseAndSwap` (partial or full) | decrease, collect, swap to `destToken` | the same; restake if liquidity remains |
 | `adjustRange` | collect, decrease all, swap, mint | the same; restake the new NFT |
-| `compound` | **trading fees** (collect, swap, increase) | **farm rewards** (claim, fee, swap and add; PR #64 compound); plus trading fees if `earnsTradingFees` |
+| `compound` | **trading fees** (collect, swap, increase) | **farm rewards** (claim, fee, swap and add; PR #64 compound); plus trading fees if `earnsTradingFees`. Unstaked and restaked only when there is something to add: a restake restarts the gauge's penalty window (Aero `depositBlock`), so empty runs would keep forfeiting the claims |
 | `harvest` (user and bot) | **trading fees** (collect, `PERFORMANCE_FEE`, swap to `destToken`) | **farm rewards** (claim, `PERFORMANCE_FEE`, optional swap); position stays staked |
 
+- **A killed gauge takes no restake** (2026-12-10, user decision, replacing "a partial withdraw from a killed gauge
+  reverts"): when a flow would restake a position (or the new NFT of a rebalance) and the farm answers
+  `GaugeNotLive()`, the position goes to the wallet instead, so adjustRange, compound, a partial decreaseAndSwap,
+  swapAndIncrease and automated rebalances keep working. Any other stake failure still reverts. A fresh
+  `swapAndMint` with `stake` still checks the gauge first and reverts.
+- **A claim also takes the account's deferred emissions** (2026-12-10, PR #66 review, accepted). Aero's
+  `claimEmissions(account, router, [tokenId])` also pays out and clears the gauge's `deferredEmissions[account]`:
+  emissions from any of the account's positions in that gauge whose mint reverted during an earlier withdraw.
+  `farm.claim` reports the router's whole reward gain, so a harvest or compound of position X also charges
+  `PERFORMANCE_FEE` on Y's deferred emissions, which X's order does not cover. Accepted: the fee is at the signed
+  rate, the emissions still reach the account (net of the fee), and the amount is non-zero only after a failed
+  emissions mint.
 - **Harvest is a user entry point too** (2026‑11‑19, user decision: rewards are fee-collectible for Krystal).
   This replaces PR #64's "no fee on harvest", where users claimed on the gauge directly.
   - `harvest(HarvestParams)` claims a staked position's farm rewards, or collects an unstaked position's trading
@@ -339,7 +351,10 @@ All flows follow the pipeline in §6.6. Every flow except mint uses take, act, p
     performance 32%.
 - **Rewards are always fee-collectible, as `PERFORMANCE_FEE`** (user decision; V3Utils labels its fee on collected
   trading fees `PERFORMANCE_FEE` the same way). That covers:
-  - farm rewards on compound and harvest, one `performanceFeeX64` with gas folded in (PR #64);
+  - farm rewards on compound and harvest, one `performanceFeeX64` with gas folded in (PR #64). *As built
+    2026-12-11:* compound and harvest take their own `gasFeeX64` as GAS_FEE on the same earnings (trading fees and
+    farm rewards, unstake emissions in a compound included), after PERFORMANCE_FEE; nothing is folded, so the order
+    validator can hold the gas to the signed budget (11-25 spec §6.5);
   - trading fees collected by harvest or compound on an unstaked position, and the fee portion of a withdraw;
   - user calls and bot calls alike.
 - **Labels are correct by construction.** The router takes the fees itself, so no label is hardcoded the way V3Utils'
