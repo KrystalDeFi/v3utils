@@ -136,7 +136,6 @@ abstract contract Common is AccessControl, Pausable {
 
         _grantRole(ADMIN_ROLE, admin);
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
-        _grantRole(WITHDRAWER_ROLE, admin);
         swapRouter = router;
         FEE_TAKER = feeTaker;
         WETH = _weth;

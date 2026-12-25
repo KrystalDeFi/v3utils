@@ -69,6 +69,10 @@ abstract contract IntegrationTestBase is Test {
             KRYSTAL_ROUTER, TEST_OWNER_ACCOUNT, TEST_OWNER_ACCOUNT, WETH, Common.NativeMode.WRAPPED, _getNfpms()
         );
 
+        // initialize grants only the admin roles; operational roles are granted explicitly
+        v3utils.grantRole(v3utils.WITHDRAWER_ROLE(), TEST_OWNER_ACCOUNT);
+        v3automation.grantRole(v3automation.OPERATOR_ROLE(), TEST_OWNER_ACCOUNT);
+
         vm.stopBroadcast();
     }
 

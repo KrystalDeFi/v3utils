@@ -17,18 +17,6 @@ contract V3Automation is Pausable, Common, EIP712 {
 
     constructor() EIP712("V3AutomationOrder", "5.0") {}
 
-    function initialize(
-        address _swapRouter,
-        address admin,
-        address feeTaker,
-        address _weth,
-        NativeMode _nativeMode,
-        address[] calldata whitelistedNfpms
-    ) public override {
-        super.initialize(_swapRouter, admin, feeTaker, _weth, _nativeMode, whitelistedNfpms);
-        _grantRole(OPERATOR_ROLE, admin);
-    }
-
     enum Action {
         AUTO_ADJUST,
         AUTO_EXIT,
