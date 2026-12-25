@@ -6,6 +6,33 @@ optimizer = true
 optimizer_runs = 200
 # See more config options https://github.com/foundry-rs/foundry/tree/master/config
 solc = "0.8.15"
+# Off for tests: the HyperEVM fork suites deploy the router in setUp, and as its own transaction that exceeds the fork
+# block's 3,000,000 gas limit. The deploy profiles below keep it on.
+isolate = false
+fs_permissions = [
+    { access = "read", path = "./script/config" },
+    { access = "read-write", path = "./broadcast/v3router-safe" },
+    { access = "read", path = "./test/router/fixtures" },
+]
+
+# V3UtilsRouter deploys (`make *-v3router`). bytecode_hash = "none" keeps the source/settings hash out of the bytecode,
+# so the router's CREATE2 address moves only when its code does, not on a comment, remapping or dependency change.
+# evm_version is for simulating against Aero's gauge factory: forge caps it at london when compiling with solc 0.8.15.
+[profile.v3router]
+src = 'src'
+out = 'out'
+libs = ['lib']
+optimizer = true
+optimizer_runs = 200
+solc = "0.8.15"
+bytecode_hash = "none"
+evm_version = "cancun"
+isolate = true
+fs_permissions = [
+    { access = "read", path = "./script/config" },
+    { access = "read-write", path = "./contracts.json" },
+    { access = "read-write", path = "./broadcast/v3router-safe" },
+]
 
 [profile.v3utilslinker]
 src = 'src'
@@ -15,6 +42,7 @@ optimizer = true
 optimizer_runs = 200
 # See more config options https://github.com/foundry-rs/foundry/tree/master/config
 solc = "0.8.15"
+isolate = true
 
 # Verify.s.sol reads the `libraries` list below to build `forge verify-contract --libraries`, so the
 # deploy and the verification can never drift apart. fs_permissions is a forge runtime setting only -
@@ -34,6 +62,7 @@ optimizer = true
 optimizer_runs = 200
 # See more config options https://github.com/foundry-rs/foundry/tree/master/config
 solc = "0.8.15"
+isolate = true
 
 # Verify.s.sol reads the `libraries` list below to build `forge verify-contract --libraries`, so the
 # deploy and the verification can never drift apart. fs_permissions is a forge runtime setting only -

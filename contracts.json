@@ -30,16 +30,18 @@
     "v3Utils": "0xb4acbc082b5e7ded571c98ee4257778a9d784b36"
   },
   "999": {
-    "nfpmLib": "0x5306493ccf612bc8564b30b0cdb7ff8fbd719a95",
-    "structHash": "0xb486f83280f19cf652843b8f79e52572d589bbf9",
-    "v3Automation": "0x6ed60864fb8fb610a65af5d16cef272548bc64d6",
-    "v3Utils": "0xb4acbc082b5e7ded571c98ee4257778a9d784b36"
+    "CommonLib": "0xc4aee87ba7a14601cd48294a6d6c92b1196d9bd4",
+    "nfpmLib": "0xde2d99466fc10c905e6a83acd695eec0c1224eea",
+    "structHash": "0x2678a1ddd61b5da9464ec5ac4b32c5561f90c92a",
+    "v3Automation": "0x207e5bf02a9dcd3a99502885d0e2c28a1d021ada",
+    "v3Utils": "0x8053e6e8b6cab476d13060806141be5bc71bfc42"
   },
   "4663": {
-    "nfpmLib": "0x5306493ccf612bc8564b30b0cdb7ff8fbd719a95",
-    "structHash": "0xb486f83280f19cf652843b8f79e52572d589bbf9",
-    "v3Automation": "0x6ed60864fb8fb610a65af5d16cef272548bc64d6",
-    "v3Utils": "0xb4acbc082b5e7ded571c98ee4257778a9d784b36"
+    "CommonLib": "0xc4aee87ba7a14601cd48294a6d6c92b1196d9bd4",
+    "nfpmLib": "0xde2d99466fc10c905e6a83acd695eec0c1224eea",
+    "structHash": "0x2678a1ddd61b5da9464ec5ac4b32c5561f90c92a",
+    "v3Automation": "0x207e5bf02a9dcd3a99502885d0e2c28a1d021ada",
+    "v3Utils": "0x8053e6e8b6cab476d13060806141be5bc71bfc42"
   },
   "5042": {
     "CommonLib": "0xc4aee87ba7a14601cd48294a6d6c92b1196d9bd4",
@@ -52,7 +54,14 @@
     "nfpmLib": "0x5306493ccf612bc8564b30b0cdb7ff8fbd719a95",
     "structHash": "0xb486f83280f19cf652843b8f79e52572d589bbf9",
     "v3Automation": "0x6ed60864fb8fb610a65af5d16cef272548bc64d6",
-    "v3Utils": "0xb4acbc082b5e7ded571c98ee4257778a9d784b36"
+    "v3Utils": "0xb4acbc082b5e7ded571c98ee4257778a9d784b36",
+    "v3UtilsRouter": "0xcb67bc6236275a4a2f5d2f7a81cc63d5f5d82dfb",
+    "coreMint": "0x35cf4003fa81852ec14575b730618ce1b95808c0",
+    "coreModify": "0xf4dd5f4dccb4289333e5f352d4b2329335246be6",
+    "aerodromeAdapter": "0x07369fb4e2c83ae72948264e7c65953b361b9f22",
+    "aeroGaugeFarm": "0xd65e93a46e8048f35600f3360fb059d6df419bac",
+    "uniV3Adapter": "0x42ddb2f02700cc3f6efc05241d985c16285aa4d3",
+    "orderValidator": "0xc86fc9c1384283dd6cc6f4c82cc710803b1fb9fb"
   },
   "42161": {
     "nfpmLib": "0x5306493ccf612bc8564b30b0cdb7ff8fbd719a95",
@@ -65,5 +74,12 @@
     "structHash": "0xb486f83280f19cf652843b8f79e52572d589bbf9",
     "v3Automation": "0x6ed60864fb8fb610a65af5d16cef272548bc64d6",
     "v3Utils": "0xb4acbc082b5e7ded571c98ee4257778a9d784b36"
+  },
+  "99901": {
+    "CommonLib": "0xc4aee87ba7a14601cd48294a6d6c92b1196d9bd4",
+    "nfpmLib": "0xde2d99466fc10c905e6a83acd695eec0c1224eea",
+    "structHash": "0x2678a1ddd61b5da9464ec5ac4b32c5561f90c92a",
+    "v3Automation": "0x207e5bf02a9dcd3a99502885d0e2c28a1d021ada",
+    "v3Utils": "0x8053e6e8b6cab476d13060806141be5bc71bfc42"
   }
 }

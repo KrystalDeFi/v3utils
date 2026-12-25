@@ -1,0 +1,116 @@
+{
+  "deployer": "0x9E97A40996c749C8C86F16b4F412dD96467da69C",
+  "defaults": {
+    "admin": "0x9A99252A76f7B40Cbf2002a8dB2977C85fA306DF",
+    "withdrawer": "0x9A99252A76f7B40Cbf2002a8dB2977C85fA306DF",
+    "operators": [
+      "0x4b82847C82087ea19418beD079966810f64f39f4",
+      "0x9729585607568Dcbf1f5f3802AfBf5B221702932"
+    ],
+    "feeTaker": "0x8E2A9D954e7c88a00d3571EeaB3d5E733a309426",
+    "nativeMode": "wrapped",
+    "aeroGaugeFactory": "0xf437f62053ACB121665b8fDBfeA8F214FB8E589d",
+    "aeroCompound": false,
+    "ramsesVoter": "0x0000000000000000000000000000000000000000",
+    "verifier": "etherscan",
+    "verifierUrl": ""
+  },
+  "chains": {
+    "1": {
+      "name": "ethereum",
+      "swapRouter": "0x70270C228c5B4279d1578799926873aa72446CcD",
+      "weth": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+      "aeroRewardToken": "0x9e148C5716b5aAdCFD3B71cEAE9EE7a9e22C29E2",
+      "nfpms": {
+        "0xC36442b4a4522E871399CD717aBDD847Ab11FE88": "uni",
+        "0x46A15B0b27311cedF172AB29E4f4766fbE7F4364": "uni",
+        "0x2214A42d8e2A1d20635c2cb0664422c528B6A432": "uni",
+        "0x4857DB576eE0e45F10525eC59527BfD10beeC60b": "aerodrome",
+        "0xc84bB45D43CD25D02b83B4C085eaA4e08da8f473": "aerodrome"
+      }
+    },
+    "10": {
+      "name": "optimism",
+      "swapRouter": "0xf6f2dafa542FefAae22187632Ef30D2dAa252b4e",
+      "weth": "0x4200000000000000000000000000000000000006",
+      "aeroRewardToken": "0xbdEaeA5205d16f34Cb40038052d91235D87B4C54",
+      "nfpms": {
+        "0xC36442b4a4522E871399CD717aBDD847Ab11FE88": "uni",
+        "0x4857DB576eE0e45F10525eC59527BfD10beeC60b": "aerodrome",
+        "0xc84bB45D43CD25D02b83B4C085eaA4e08da8f473": "aerodrome"
+      }
+    },
+    "4663": {
+      "name": "robinhood",
+      "swapRouter": "0xeC04bAb6F0Fa7068a2eCD17EC70AA99b09e814b8",
+      "weth": "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
+      "aeroRewardToken": "0x9e148C5716b5aAdCFD3B71cEAE9EE7a9e22C29E2",
+      "ramsesVoter": "0x30032D41868906f0376eC4D87B3D3Ac4064e7A97",
+      "verifier": "blockscout",
+      "verifierUrl": "https://robinhoodchain.blockscout.com/api/",
+      "nfpms": {
+        "0x73991a25C818Bf1f1128dEAaB1492D45638DE0D3": "uni",
+        "0x2eBd7B85a4E08D5B508b04BA147976C94afE6590": "ramses",
+        "0x4857DB576eE0e45F10525eC59527BfD10beeC60b": "aerodrome",
+        "0x07F44c47743A2f36414A82b9F558ECFCf0EEdCEf": "aerodrome"
+      }
+    },
+    "5042": {
+      "name": "arc",
+      "swapRouter": "0x38b8b1BdF0dBB2E53c83A4cd6397837eF05F4364",
+      "weth": "0x3600000000000000000000000000000000000000",
+      "nativeMode": "enshrined",
+      "aeroRewardToken": "0x20077cC0d5E385A0Fe9C91bbC7DC744f51559307",
+      "nfpms": {
+        "0x39654A85A4C05127f5Fd6ED22CAeC077A0fB1377": "uni",
+        "0x4857DB576eE0e45F10525eC59527BfD10beeC60b": "aerodrome",
+        "0xc84bB45D43CD25D02b83B4C085eaA4e08da8f473": "aerodrome"
+      }
+    },
+    "8453": {
+      "name": "base",
+      "swapRouter": "0x6fD481970744F9Bc0044a81859FD92431a2Dd67D",
+      "weth": "0x4200000000000000000000000000000000000006",
+      "aeroRewardToken": "0x3f5bF3EdAc59d650D8fDf9657a71F2f904A3a4Ee",
+      "aeroCompound": true,
+      "nfpms": {
+        "0x03a520b32C04BF3bEEf7BEb72E919cf822Ed34f1": "uni",
+        "0x46A15B0b27311cedF172AB29E4f4766fbE7F4364": "uni",
+        "0x80C7DD17B01855a6D2347444a0FCC36136a314de": "uni",
+        "0x4857DB576eE0e45F10525eC59527BfD10beeC60b": "aerodrome",
+        "0xc84bB45D43CD25D02b83B4C085eaA4e08da8f473": "aerodrome",
+        "0x827922686190790b37229fd06084350E74485b72": "aerodrome",
+        "0xa990C6a764b73BF43cee5Bb40339c3322FB9D55F": "aerodrome",
+        "0xe1f8cd9AC4e4A65F54f38a5CdAfCA44f6dD68b53": "aerodrome"
+      }
+    },
+    "42161": {
+      "name": "arbitrum",
+      "swapRouter": "0x864F01c5E46b0712643B956BcA607bF883e0dbC5",
+      "weth": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+      "aeroRewardToken": "0x436a085B2751cB87db270FFa66f8d698F87bEC82",
+      "nfpms": {
+        "0xC36442b4a4522E871399CD717aBDD847Ab11FE88": "uni",
+        "0x46A15B0b27311cedF172AB29E4f4766fbE7F4364": "uni",
+        "0xF0cBce1942A68BEB3d1b73F0dd86C8DCc363eF49": "uni",
+        "0x00c7f3082833e796A5b3e4Bd59f6642FF44DCD15": "algebrav1",
+        "0x4857DB576eE0e45F10525eC59527BfD10beeC60b": "aerodrome",
+        "0xc84bB45D43CD25D02b83B4C085eaA4e08da8f473": "aerodrome"
+      }
+    },
+    "99901": {
+      "name": "elysium",
+      "swapRouter": "0xbb3E4dFFcfa7079d0720BaB5792FF464259A4637",
+      "weth": "0xbA876237B0F021A6c6D852d6c26E107997cC5E81",
+      "aeroRewardToken": "0x9e148C5716b5aAdCFD3B71cEAE9EE7a9e22C29E2",
+      "ramsesVoter": "0x136d9D100A7e0363fd521b483F5FaE2B94d8fA09",
+      "verifier": "custom",
+      "verifierUrl": "https://elysium.kinetiq.xyz/explorer/api",
+      "nfpms": {
+        "0xF025e0Fe9E331A0eF05c2ad3C4E9C64b625cda6f": "uni",
+        "0x6F17dB548544a19162E82b20c67aBee99960a89a": "ramses",
+        "0x4857DB576eE0e45F10525eC59527BfD10beeC60b": "aerodrome"
+      }
+    }
+  }
+}
